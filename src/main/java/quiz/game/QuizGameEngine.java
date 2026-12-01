@@ -19,7 +19,7 @@ import java.util.Map;
  *                           └──advanceQuestion()────┘
  *                                   │ (no more questions)
  *                                   ▼
- *                               FINISHED
+ *                               FINISHED ──reset()──► LOBBY (next game)
  * </pre>
  *
  * <p>All time values are injected via {@link #tick(long)}; this class never
@@ -58,6 +58,7 @@ public class QuizGameEngine implements GameEngine {
     /**
      * Sum of answer-latency milliseconds per player across all rounds.
      * Lower is better for tie-breaking when scores are equal.
+     * A round with no answer counts as the question's full time limit.
      */
     private final Map<String, Long> totalAnswerMs = new LinkedHashMap<>();
 
@@ -129,6 +130,27 @@ public class QuizGameEngine implements GameEngine {
 
         questionIndex = 0;
         sendQuestion(lastTickMs);   // uses time from most recent tick()
+    }
+
+    /**
+     * Return to LOBBY so the next game can start on the same engine. Removes
+     * every player and clears scores, answer times, this round's answers, the
+     * question index and all timers. Safe to call in any state; sends nothing.
+     *
+     * <p>The server calls this after END has been sent, or when every player
+     * has left mid-game. {@code lastTickMs} is kept: it is the clock, not game state.
+     */
+    @Override
+    public void reset() {
+        state = State.LOBBY;
+        scores.clear();
+        totalAnswerMs.clear();
+        roundAnswers.clear();
+        questionIndex   = -1;
+        current         = null;
+        questionStartMs = 0L;
+        deadline        = 0L;
+        revealUntil     = 0L;
     }
 
     /**
@@ -224,6 +246,9 @@ public class QuizGameEngine implements GameEngine {
      *
      * <p>Scoring: correct answer = 1000 + ⌊500 × remainingMs / limitMs⌋ (bonus for speed).
      * Wrong answer or no answer = 0 points.
+     *
+     * <p>Tie-break time: an answer adds its latency; no answer adds the full
+     * time limit, so a silent player never beats one who tried.
      */
     private void endRound() {
         String correctLetter = indexToLetter(current.correctIndex());
@@ -232,7 +257,11 @@ public class QuizGameEngine implements GameEngine {
         // Award points to every player still in the game
         for (String player : new ArrayList<>(scores.keySet())) {
             AnswerRecord rec = roundAnswers.get(player);
-            if (rec == null) continue;   // no answer → 0 points, skip
+            if (rec == null) {
+                // no answer → 0 points, but count the whole time limit for tie-breaking
+                totalAnswerMs.merge(player, limitMs, Long::sum);
+                continue;
+            }
 
             // Accumulate answer latency for tie-breaking (even for wrong answers)
             long latency = rec.timeMs() - questionStartMs;

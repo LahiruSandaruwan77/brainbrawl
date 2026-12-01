@@ -9,7 +9,8 @@ import java.util.Map;
  * by calling {@link #tick(long)} on every wake-up and routing decoded messages
  * to {@link #submitAnswer(String, String, String)}.
  *
- * State machine: LOBBY → QUESTION → REVEAL → (next QUESTION …) → FINISHED.
+ * State machine: LOBBY → QUESTION → REVEAL → (next QUESTION …) → FINISHED,
+ * then {@link #reset()} → LOBBY for the next game.
  */
 public interface GameEngine {
 
@@ -32,6 +33,13 @@ public interface GameEngine {
      * Does nothing if the game is not in LOBBY state or if no players have joined.
      */
     void start();
+
+    /**
+     * Return to LOBBY for a new game: removes all players and clears scores,
+     * answer times, round answers, the question index and timers.
+     * Safe to call in any state; sends no messages.
+     */
+    void reset();
 
     /**
      * Record a player's answer. Silently ignored when:

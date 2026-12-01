@@ -71,8 +71,11 @@ mvn javafx:run                      # start a JavaFX client (one per player)
 The server loads questions from the file argument if given, otherwise from
 `src/main/resources/questions.txt`, otherwise from `questions.txt` on the classpath.
 
-**Starting a game.** The game starts automatically once at least 2 players have
-joined and 15 s have passed since the first join (`QuizServer.LOBBY_WAIT_MS`).
+**Starting a game.** A 15 s lobby countdown (`QuizServer.LOBBY_WAIT_MS`) starts
+when the second player joins (`QuizServer.MIN_PLAYERS`), and the game starts
+automatically when it ends, so late players still have the full wait to join.
+If players leave and fewer than 2 remain, the countdown is cancelled; a fresh
+15 s countdown starts when 2 players are joined again.
 You can also type commands in the server console:
 
 | Command  | Effect |
@@ -80,6 +83,12 @@ You can also type commands in the server console:
 | `start`  | start the game now (needs at least 1 player) |
 | `status` | print the game state and lobby |
 | `quit`   | stop the server |
+
+**After a game.** Once `END` has been sent, or if every player leaves mid-game,
+the server resets to an empty lobby and new players can join the next game
+without a restart. Old connections stay open but are no longer players, so they
+receive nothing from the next game (the JavaFX client closes its own connection
+after `END`).
 
 **Without Maven** (server only, no JavaFX needed):
 ```

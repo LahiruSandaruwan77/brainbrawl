@@ -1,10 +1,12 @@
 package quiz.client.gui;
 
+import javafx.animation.PauseTransition;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.stage.Stage;
+import javafx.util.Duration;
 
 import quiz.client.ClientConnection;
 import quiz.client.ClientMessageHandler;
@@ -14,6 +16,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class BrainBrawlApp extends Application {
+
+    /**
+     * How long the correct-answer feedback stays on the quiz screen before
+     * the leaderboard is shown for the rest of the server's 3 s reveal.
+     */
+    private static final Duration RESULT_FEEDBACK_TIME =
+            Duration.seconds(1.5);
 
     private Scene scene;
 
@@ -29,6 +38,9 @@ public class BrainBrawlApp extends Application {
 
     private int playerScore;
     private boolean gameEnded;
+
+    // Pending quiz -> leaderboard switch between rounds (FX thread only).
+    private PauseTransition leaderboardDelay;
 
     private final ExecutorService networkExecutor =
             Executors.newSingleThreadExecutor(task -> {
@@ -203,6 +215,9 @@ public class BrainBrawlApp extends Application {
 
     private void handleQuestion(String[] parts) {
 
+        // The next question replaces the between-rounds leaderboard.
+        cancelLeaderboardDelay();
+
         if (gameEnded) {
             return;
         }
@@ -281,11 +296,59 @@ public class BrainBrawlApp extends Application {
                 }
             }
         }
+
+        showLeaderboardAfterFeedback();
+    }
+
+    /**
+     * Between rounds: keep the RESULT feedback on the quiz screen for
+     * RESULT_FEEDBACK_TIME, then show the live leaderboard until the next
+     * QUESTION arrives. Uses a PauseTransition, so it runs on the FX thread
+     * and needs no extra thread.
+     */
+    private void showLeaderboardAfterFeedback() {
+
+        cancelLeaderboardDelay();
+
+        if (gameEnded || scene.getRoot() != quizScreen) {
+            return;
+        }
+
+        PauseTransition delay =
+                new PauseTransition(RESULT_FEEDBACK_TIME);
+
+        delay.setOnFinished(event -> {
+
+            // Only switch if nothing else has replaced this timer.
+            if (leaderboardDelay == delay && !gameEnded &&
+                    scene.getRoot() == quizScreen) {
+
+                scene.setRoot(leaderboardScreen);
+            }
+
+            if (leaderboardDelay == delay) {
+                leaderboardDelay = null;
+            }
+        });
+
+        leaderboardDelay = delay;
+        delay.play();
+    }
+
+    /** Stop a pending leaderboard switch so a stale timer never changes screens. */
+    private void cancelLeaderboardDelay() {
+
+        if (leaderboardDelay != null) {
+            leaderboardDelay.stop();
+            leaderboardDelay = null;
+        }
     }
 
     private void handleEnd(String[] parts) {
 
         gameEnded = true;
+
+        cancelLeaderboardDelay();
 
         quizScreen.stopTimer();
 
@@ -347,6 +410,8 @@ public class BrainBrawlApp extends Application {
 
     private void returnHome(String message) {
 
+        cancelLeaderboardDelay();
+
         closeConnection();
 
         if (quizScreen != null) {
@@ -371,6 +436,8 @@ public class BrainBrawlApp extends Application {
 
     @Override
     public void stop() {
+
+        cancelLeaderboardDelay();
 
         if (quizScreen != null) {
             quizScreen.stopTimer();

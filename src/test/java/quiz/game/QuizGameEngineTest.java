@@ -243,6 +243,28 @@ class QuizGameEngineTest {
     }
 
     @Test
+    void tiebreakerWrongAnswerBeatsNoAnswer() {
+        /*
+         * Both players end on 0 points. Zed answered wrong very late (9 s);
+         * Aaron never answered. A missing answer counts as the full 10 s
+         * limit, so Zed ranks first. The silent player is deliberately the
+         * one who sorts first alphabetically, so the name rule can't hide the bug.
+         */
+        engine.join("Zed");
+        engine.join("Aaron");
+        engine.tick(0); engine.start();
+
+        engine.tick(9_000); engine.submitAnswer("Zed", "q1", "A"); // wrong, slow
+        engine.tick(10_001);                                         // Aaron silent
+
+        var ranking = engine.getRanking();
+        assertEquals(0, ranking.get(0).getValue(), "both should score 0");
+        assertEquals(0, ranking.get(1).getValue(), "both should score 0");
+        assertEquals("Zed", ranking.get(0).getKey(),
+            "a wrong answer must rank above no answer at all");
+    }
+
+    @Test
     void tiebreakerAlphabeticalWhenScoreAndTimeIdentical() {
         /*
          * Both players answer at the same tick → identical score and
@@ -426,6 +448,46 @@ class QuizGameEngineTest {
         engine.tick(999_999);
         assertTrue(listener.messages.isEmpty(),
             "tick() in FINISHED state should send no messages");
+    }
+
+    // ── reset() ───────────────────────────────────────────────────────────
+
+    @Test
+    void resetAfterFinishedAllowsAFreshSecondGame() {
+        var l = new FakeListener();
+        var e = new QuizGameEngine(List.of(q("q1", 10)), l);
+        e.join("Alice");
+        e.tick(0); e.start();
+        e.tick(1_000); e.submitAnswer("Alice", "q1", "B");
+        e.tick(1_001);   // all answered → REVEAL
+        e.tick(4_100);   // reveal over → FINISHED
+        assertEquals(QuizGameEngine.State.FINISHED, e.getState());
+
+        e.reset();
+        assertEquals(QuizGameEngine.State.LOBBY, e.getState());
+        assertTrue(e.getRanking().isEmpty(), "reset must remove old players and scores");
+        l.clear();
+        e.tick(999_999);
+        assertTrue(l.messages.isEmpty(), "no stale timer may fire after reset");
+
+        // Second game: old name is free again, scores start from zero.
+        assertTrue(e.join("Alice"));
+        assertTrue(e.join("Bob"));
+        e.tick(1_000_000); e.start();
+        assertEquals(QuizGameEngine.State.QUESTION, e.getState());
+        assertEquals("q1", l.ofType("QUESTION").get(0).getFields()[0], "starts from the first question");
+        e.tick(1_010_001);   // deadline, nobody answered
+        assertEquals("Alice:0,Bob:0", l.ofType("SCORES").get(0).getFields()[0]);
+    }
+
+    @Test
+    void resetMidQuestionReturnsToLobby() {
+        engine.join("Alice");
+        engine.tick(0); engine.start();
+        engine.tick(2_000); engine.submitAnswer("Alice", "q1", "B");
+        engine.reset();
+        assertEquals(QuizGameEngine.State.LOBBY, engine.getState());
+        assertTrue(engine.join("Alice"), "join works again after reset");
     }
 
     @Test
