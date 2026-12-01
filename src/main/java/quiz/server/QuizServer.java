@@ -69,8 +69,7 @@ import java.util.concurrent.TimeUnit;
  *
  * <h3>A new question set for every game</h3>
  * <pre>
- *   startup ── load set #1 (main thread, before the loop runs)
- *   game ends / everyone left ── reset ──► "question-loader" thread: source.load()
+ *   startup, game ends, everyone left ──────► "question-loader" thread: source.load()
  *                                              │ (API, else local file; may take seconds)
  *        selector thread ◄── loadedSets queue + selector.wakeup() ──┘
  *   start (timer or console) ── set ready?  yes → engine.setQuestions(set); engine.start()
@@ -191,8 +190,9 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
     /**
      * Opens the Selector and binds the listening socket right away, so the port
      * is ready (and {@link #getPort()} is known) before {@link #run()} starts.
-     * Then loads the first question set on the calling thread. If that fails,
-     * the server still starts and tries again on the first start request.
+     * Then starts loading the first question set on the background loader
+     * thread; it arrives through the same queue as every later set. If that
+     * fails, the server still runs and tries again on the first start request.
      *
      * @param port           TCP port, or 0 for "any free port" (used by tests)
      * @param questionSource gives a new question set before every game
@@ -213,14 +213,10 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
         serverChannel.configureBlocking(false);              // required before register()
         serverChannel.register(selector, SelectionKey.OP_ACCEPT);
 
-        // 3. First question set, before the Selector loop runs (so blocking is fine here).
-        LoadResult first = loadQuestionSet();
-        if (first.questions() != null) {
-            nextSet = first.questions();
-            log("Question set ready: " + nextSet.size() + " questions.");
-        } else {
-            logNoQuestions(first.error());
-        }
+        // 3. First question set: on the loader thread like every other load. With
+        //    session tokens and the 5 s API spacing it can take 5-25 s, so players
+        //    can join meanwhile, and a start request waits for the set as usual.
+        loadNextSetInBackground();
     }
 
     /** The same list for every game (used by the list constructor and tests). */

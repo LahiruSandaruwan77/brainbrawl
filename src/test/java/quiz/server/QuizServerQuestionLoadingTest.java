@@ -153,9 +153,72 @@ class QuizServerQuestionLoadingTest {
 
         waitUntil("the third set has been requested", () -> src.loads.get() >= 3);
         assertEquals(3, src.loads.get(), "exactly one load per game, no retries");
-        // Load 1 ran at startup on the constructing thread; every later load on the one loader thread.
-        assertEquals(List.of("question-loader", "question-loader"), src.threadNames.subList(1, 3));
-        assertNotEquals("question-loader", src.threadNames.get(0));
+        // Every load, the startup one included, ran on the one loader thread.
+        // (Changed: the startup load used to run on the constructing thread.
+        // With session tokens it takes >= 5 s, so it moved to the loader thread.)
+        assertEquals(List.of("question-loader", "question-loader", "question-loader"), src.threadNames);
+    }
+
+    // ── Startup load is in the background too ───────────────────────────
+
+    @Test
+    void serverAcceptsPlayersWhileTheFirstSetIsLoading() throws Exception {
+        CountDownLatch slow = gate();
+        ScriptedSource src = new ScriptedSource(Step.okAfter(slow, set("a1")));
+        long t0 = System.nanoTime();
+        startServer(src, NO_AUTO_START);
+        assertTrue((System.nanoTime() - t0) / 1_000_000 < 1_000, "constructor must not wait for the load");
+
+        TestClient alice = join("alice");                // accepted at once
+        TestClient bob = join("bob");
+        assertEquals(1, src.loads.get());
+        slow.countDown();
+        server.submitConsoleCommand("start");
+        assertTrue(alice.readLine().startsWith("QUESTION|a1|"));
+        assertTrue(bob.readLine().startsWith("QUESTION|a1|"));
+    }
+
+    @Test
+    void consoleStartDuringTheStartupLoadWaitsForTheSet() throws Exception {
+        CountDownLatch slow = gate();
+        ScriptedSource src = new ScriptedSource(Step.okAfter(slow, set("a1")));
+        startServer(src, NO_AUTO_START);
+
+        TestClient alice = join("alice");
+        server.submitConsoleCommand("start");            // remembered, not refused
+        alice.assertSilentFor(500);
+        TestClient bob = join("bob");                    // joining still works
+        slow.countDown();
+        assertTrue(alice.readLine().startsWith("QUESTION|a1|"));
+        assertTrue(bob.readLine().startsWith("QUESTION|a1|"));
+        assertEquals(1, src.loads.get(), "the waiting start did not trigger a second load");
+    }
+
+    @Test
+    void lobbyTimerEndingDuringTheStartupLoadStartsWhenTheSetArrives() throws Exception {
+        CountDownLatch slow = gate();
+        ScriptedSource src = new ScriptedSource(Step.okAfter(slow, set("a1")));
+        startServer(src, 300);
+
+        TestClient alice = join("alice");
+        TestClient bob = join("bob");                    // countdown (300 ms) ends during the load
+        alice.assertSilentFor(800);
+        slow.countDown();
+        assertTrue(alice.readLine().startsWith("QUESTION|a1|"));
+        assertTrue(bob.readLine().startsWith("QUESTION|a1|"));
+    }
+
+    @Test
+    void shutdownDuringTheStartupLoadIsClean() throws Exception {
+        CountDownLatch never = new CountDownLatch(1);
+        ScriptedSource src = new ScriptedSource(Step.okAfter(never, set("a1")));
+        startServer(src, NO_AUTO_START);
+        waitUntil("the startup load has started", () -> src.loads.get() == 1);
+        server.close();
+        serverThread.join(5_000);
+        assertFalse(serverThread.isAlive());
+        assertTrue(server.isQuestionLoaderTerminated());
+        assertTrue(src.interrupted.await(1, TimeUnit.SECONDS));
     }
 
     @Test
