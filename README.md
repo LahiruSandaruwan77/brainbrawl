@@ -81,6 +81,12 @@ You can also type commands in the server console:
 | `status` | print the game state and lobby |
 | `quit`   | stop the server |
 
+**After a game.** Once `END` has been sent, or if every player leaves mid-game,
+the server resets to an empty lobby and new players can join the next game
+without a restart. Old connections stay open but are no longer players, so they
+receive nothing from the next game (the JavaFX client closes its own connection
+after `END`).
+
 **Without Maven** (server only, no JavaFX needed):
 ```
 javac -d out src/main/java/quiz/common/*.java src/main/java/quiz/game/*.java src/main/java/quiz/server/*.java

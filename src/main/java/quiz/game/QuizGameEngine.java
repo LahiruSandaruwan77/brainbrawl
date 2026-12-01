@@ -19,7 +19,7 @@ import java.util.Map;
  *                           └──advanceQuestion()────┘
  *                                   │ (no more questions)
  *                                   ▼
- *                               FINISHED
+ *                               FINISHED ──reset()──► LOBBY (next game)
  * </pre>
  *
  * <p>All time values are injected via {@link #tick(long)}; this class never
@@ -129,6 +129,27 @@ public class QuizGameEngine implements GameEngine {
 
         questionIndex = 0;
         sendQuestion(lastTickMs);   // uses time from most recent tick()
+    }
+
+    /**
+     * Return to LOBBY so the next game can start on the same engine. Removes
+     * every player and clears scores, answer times, this round's answers, the
+     * question index and all timers. Safe to call in any state; sends nothing.
+     *
+     * <p>The server calls this after END has been sent, or when every player
+     * has left mid-game. {@code lastTickMs} is kept: it is the clock, not game state.
+     */
+    @Override
+    public void reset() {
+        state = State.LOBBY;
+        scores.clear();
+        totalAnswerMs.clear();
+        roundAnswers.clear();
+        questionIndex   = -1;
+        current         = null;
+        questionStartMs = 0L;
+        deadline        = 0L;
+        revealUntil     = 0L;
     }
 
     /**

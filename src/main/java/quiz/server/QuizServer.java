@@ -54,6 +54,7 @@ import java.util.concurrent.TimeUnit;
  *       writing to a client whose socket buffer was full.</li>
  *   <li>Run console commands (typed on another thread, handed over via a queue).</li>
  *   <li>{@code engine.tick(now)} — lets the engine end rounds / move to the next question.</li>
+ *   <li>Reset to a fresh lobby once the game is over or everyone has left.</li>
  *   <li>Auto-start the game when the lobby rule is met.</li>
  * </ol>
  *
@@ -175,6 +176,7 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
                 // Drive the time-based game engine after EVERY wake-up.
                 long now = System.currentTimeMillis();
                 engine.tick(now);
+                maybeResetGame();
                 maybeAutoStart(now);
 
                 closePendingClients();
@@ -349,6 +351,39 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
         }
         log("Starting game (" + reason + ") with " + sessionsByName.keySet());
         engine.start();   // engine broadcasts the first QUESTION through us
+    }
+
+    /**
+     * Go back to an empty lobby so the next game can start without a restart.
+     * Runs when the game is FINISHED (END is already on every player's write
+     * queue, because broadcast() enqueues synchronously), or when no joined
+     * players remain during QUESTION or REVEAL.
+     *
+     * <p>Old connections are NOT closed: closing would drop a queued END that
+     * a slow client has not received yet. Instead we forget their names, so
+     * they are "unjoined" again and get nothing from the next game. (The
+     * JavaFX client closes its own connection after END.)
+     */
+    private void maybeResetGame() {
+        QuizGameEngine.State state = engine.getState();
+        boolean finished  = state == QuizGameEngine.State.FINISHED;
+        boolean abandoned = (state == QuizGameEngine.State.QUESTION || state == QuizGameEngine.State.REVEAL)
+                && sessionsByName.isEmpty();
+        if (!finished && !abandoned) return;
+
+        printStateChange();                              // show the "-> FINISHED" step too
+        log(finished ? "Game over — resetting the lobby for a new game."
+                     : "All players left mid-game — resetting the lobby for a new game.");
+
+        for (ClientSession s : sessionsByName.values()) {
+            s.setName(null);                             // old connection: no longer a player
+        }
+        sessionsByName.clear();
+        firstJoinAt = -1L;
+        engine.reset();
+
+        printStateChange();
+        printLobbyStatus();
     }
 
     private void printLobbyStatus() {
