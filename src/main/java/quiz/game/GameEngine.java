@@ -42,6 +42,16 @@ public interface GameEngine {
     void reset();
 
     /**
+     * Replace the question list used by the next {@link #start()}. The server
+     * calls this with a freshly loaded set before every game.
+     *
+     * @param questions the new set (copied; order is the play order)
+     * @throws IllegalStateException if the game is not in LOBBY state
+     * @throws NullPointerException  if {@code questions} or an element is null
+     */
+    void setQuestions(List<Question> questions);
+
+    /**
      * Record a player's answer. Silently ignored when:
      * <ul>
      *   <li>state is not QUESTION</li>

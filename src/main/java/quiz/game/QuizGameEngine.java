@@ -43,7 +43,7 @@ public class QuizGameEngine implements GameEngine {
     private static final long REVEAL_MS = 3_000L;
 
     // ── Injected dependencies ─────────────────────────────────────────────
-    private final List<Question> questions;
+    private List<Question>       questions;   // replaced between games by setQuestions()
     private final GameListener   listener;
 
     // ── Persistent game state ─────────────────────────────────────────────
@@ -151,6 +151,19 @@ public class QuizGameEngine implements GameEngine {
         questionStartMs = 0L;
         deadline        = 0L;
         revealUntil     = 0L;
+    }
+
+    /**
+     * Swap in the question set for the next game. Only allowed in LOBBY, so a
+     * running game can never have its questions changed under it. Players
+     * already in the lobby stay joined.
+     */
+    @Override
+    public void setQuestions(List<Question> newQuestions) {
+        if (state != State.LOBBY) {
+            throw new IllegalStateException("questions can only be replaced in LOBBY, not " + state);
+        }
+        this.questions = List.copyOf(newQuestions);   // defensive copy; rejects nulls
     }
 
     /**
