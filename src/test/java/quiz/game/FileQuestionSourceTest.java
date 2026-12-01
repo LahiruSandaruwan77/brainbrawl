@@ -80,6 +80,55 @@ class FileQuestionSourceTest {
         assertThrows(IOException.class, () -> new FileQuestionSource(f, new Random()).load());
     }
 
+    // ── 10 random questions per game ─────────────────────────────────────
+
+    @Test
+    void largeFileGivesTenDistinctQuestionsFromTheFile() throws IOException {
+        Path f = writeQuestions(40);
+        Set<String> all = Set.copyOf(ids(QuestionLoader.load(f)));
+        List<String> game = ids(new FileQuestionSource(f, new Random(5)).load());
+        assertEquals(10, game.size());
+        assertEquals(10, Set.copyOf(game).size(), "no question twice in one game");
+        assertTrue(all.containsAll(game));
+    }
+
+    @Test
+    void consecutiveGamesGetDifferentSelections() throws IOException {
+        Path f = writeQuestions(40);
+        FileQuestionSource src = new FileQuestionSource(f, new Random(11));
+        Set<String> first = Set.copyOf(ids(src.load()));
+        Set<String> second = Set.copyOf(ids(src.load()));
+        assertNotEquals(first, second, "a new game should get a different choice of questions");
+    }
+
+    @Test
+    void everyQuestionCanBeChosen() throws IOException {
+        Path f = writeQuestions(40);
+        FileQuestionSource src = new FileQuestionSource(f, new Random(2));
+        Set<String> seen = new java.util.HashSet<>();
+        for (int game = 0; game < 50; game++) seen.addAll(ids(src.load()));
+        assertEquals(40, seen.size(), "selection must not be stuck on a subset");
+    }
+
+    @Test
+    void smallFileGivesAllItsQuestions() throws IOException {
+        Path f = writeQuestions(3);
+        List<Question> qs = new FileQuestionSource(f, new Random(1)).load();
+        assertEquals(Set.of("q1", "q2", "q3"), Set.copyOf(ids(qs)));
+    }
+
+    @Test
+    void exactlyTenGivesAllTen() throws IOException {
+        Path f = writeQuestions(10);
+        assertEquals(10, new FileQuestionSource(f, new Random(1)).load().size());
+    }
+
+    @Test
+    void bundledFileGivesTenQuestionsPerGame() throws IOException {
+        assertEquals(FileQuestionSource.QUESTIONS_PER_GAME, 10);
+        assertEquals(10, FileQuestionSource.defaultLookup(new Random(4)).load().size());
+    }
+
     @Test
     void defaultLookupFindsTheBundledQuestionFile() throws IOException {
         // Maven runs tests from the project root, so this is src/main/resources/questions.txt.

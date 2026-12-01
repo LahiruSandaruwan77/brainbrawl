@@ -13,8 +13,10 @@ import java.util.Random;
 /**
  * Owner: Member 3.
  * Questions from the local pipe-delimited file, parsed by {@link QuestionLoader}.
- * Every {@link #load()} re-reads the file and shuffles the question order, so
- * consecutive games on one server do not replay the same sequence.
+ * Every {@link #load()} re-reads the file and returns {@value #QUESTIONS_PER_GAME}
+ * questions chosen at random, in random order (all of them, shuffled, if the
+ * file has fewer). The same rule applies to the default file and to a file given
+ * on the command line.
  *
  * <p>Two ways to pick the file:
  * <ul>
@@ -25,6 +27,9 @@ import java.util.Random;
  * </ul>
  */
 public final class FileQuestionSource implements QuestionSource {
+
+    /** Questions per game: a random choice of this many, or all of them if the file has fewer. */
+    public static final int QUESTIONS_PER_GAME = 10;
 
     /** Relative project path tried first by {@link #defaultLookup(Random)}. */
     static final Path PROJECT_FILE = Path.of("src", "main", "resources", "questions.txt");
@@ -65,9 +70,10 @@ public final class FileQuestionSource implements QuestionSource {
         if (questions.isEmpty()) {
             throw new IOException("question file " + path + " has no questions");
         }
+        // Shuffle, then keep the first QUESTIONS_PER_GAME: a random choice in random order.
         List<Question> shuffled = new ArrayList<>(questions);
         Collections.shuffle(shuffled, random);
-        return List.copyOf(shuffled);
+        return List.copyOf(shuffled.subList(0, Math.min(QUESTIONS_PER_GAME, shuffled.size())));
     }
 
     @Override
