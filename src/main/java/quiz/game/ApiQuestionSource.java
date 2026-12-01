@@ -32,16 +32,35 @@ import java.util.function.LongSupplier;
  * {@link HttpURLConnection}, to demonstrate a Java URL connection next to the
  * NIO sockets used by the game server.
  *
- * <p>One {@link #load()} = at most one HTTP GET. There is no retry: any failure
- * becomes an {@link IOException} whose message says why, and the caller
- * (usually {@link FallbackQuestionSource}) decides what to do.
+ * <p>Questions are IT only: category 18, "Science: Computers".
  *
- * <p>Steps:
+ * <p><b>Session token.</b> The API can hand out a session token. Requests that
+ * send it never return a question that token has already returned, so questions
+ * do not repeat while the server runs. The token is kept in memory only (never
+ * written or logged). One {@link #load()} makes a bounded number of HTTP calls:
+ * <ul>
+ *   <li>No token yet: request one. If that fails, log it and fetch without a token.</li>
+ *   <li>{@code response_code 3} (token not found): get a new token and try once more.</li>
+ *   <li>{@code response_code 4} (token exhausted), or {@code 1} (no results) while
+ *       using a token: reset the token and try once more.</li>
+ *   <li>At most {@value #MAX_QUESTION_REQUESTS_PER_LOAD} question requests per load.
+ *       If they still fail, throw, so the caller uses the local file. The token
+ *       state is kept, so a later load recovers (new token, or another reset).</li>
+ * </ul>
+ * Any other failure becomes an {@link IOException} whose message says why, and
+ * the caller (usually {@link FallbackQuestionSource}) decides what to do.
+ *
+ * <p>Steps for every HTTP call (questions, token request, token reset):
  * <ol>
  *   <li>Wait until {@value #MIN_REQUEST_GAP_MS} ms have passed since the
- *       previous request started (the API allows one request per 5 s per IP).</li>
+ *       previous call started (the API allows one request per 5 s per IP).
+ *       The wait happens on the calling thread, which in the server is the
+ *       background loader thread, never the Selector thread.</li>
  *   <li>GET the URL with {@value #TIMEOUT_MS} ms connect and read timeouts.</li>
- *   <li>Require HTTP 200 and {@code "response_code": 0}.</li>
+ *   <li>Require HTTP 200 and a JSON object with a {@code response_code}.</li>
+ * </ol>
+ * Then, for questions:
+ * <ol>
  *   <li>Parse with Gson. Every text field is RFC 3986 percent-encoded
  *       ({@code encode=url3986}); decode it as UTF-8, then replace {@code |},
  *       CR and LF, which would break the pipe/newline wire protocol.</li>
@@ -53,9 +72,24 @@ import java.util.function.LongSupplier;
  */
 public final class ApiQuestionSource implements QuestionSource {
 
-    /** Ten multiple-choice questions, every string percent-encoded (RFC 3986). */
-    public static final String DEFAULT_URL =
-            "https://opentdb.com/api.php?amount=10&type=multiple&encode=url3986";
+    /** The real API. */
+    public static final String DEFAULT_BASE_URL = "https://opentdb.com";
+
+    /** Category 18 = "Science: Computers" (IT questions only). */
+    public static final int CATEGORY_COMPUTERS = 18;
+
+    /** Ten IT multiple-choice questions, every string percent-encoded (RFC 3986). */
+    static final String QUESTIONS_PATH =
+            "/api.php?amount=10&category=" + CATEGORY_COMPUTERS + "&type=multiple&encode=url3986";
+
+    /** Full question URL without a token (the token is appended as {@code &token=...}). */
+    public static final String DEFAULT_URL = DEFAULT_BASE_URL + QUESTIONS_PATH;
+
+    static final String TOKEN_REQUEST_PATH = "/api_token.php?command=request";
+    static final String TOKEN_RESET_PATH = "/api_token.php?command=reset&token=";
+
+    /** Bound on question requests in one load (first try + one after fixing the token). */
+    static final int MAX_QUESTION_REQUESTS_PER_LOAD = 2;
 
     /** Connect timeout and read timeout, each. */
     public static final int TIMEOUT_MS = 5_000;
@@ -76,7 +110,8 @@ public final class ApiQuestionSource implements QuestionSource {
     @FunctionalInterface
     interface Sleeper { void sleep(long millis) throws InterruptedException; }
 
-    private final URL url;
+    private final String baseUrl;
+    private final boolean useToken;
     private final Random random;
     private final LongSupplier clockMillis;
     private final Sleeper sleeper;
@@ -85,25 +120,35 @@ public final class ApiQuestionSource implements QuestionSource {
     /** Next question id number. Never reset, so ids are unique for this source's lifetime. */
     private final AtomicLong nextId = new AtomicLong(1);
 
-    /** Start time of the previous request; {@code null} before the first one. */
+    /** Start time of the previous HTTP call of any kind; {@code null} before the first one. */
     private Long lastRequestAt;
+
+    /** Current session token; memory only, never logged. {@code null} = none yet / failed. */
+    private String token;
 
     /** The connection in flight, so {@link #cancel()} can abort it from another thread. */
     private volatile HttpURLConnection active;
     private volatile boolean closed;
 
-    /** Production source: the real API URL, real clock, 5 s timeouts. */
+    /** Production source: the real API, session tokens, real clock, 5 s timeouts. */
     public ApiQuestionSource(Random random) {
-        this(DEFAULT_URL, random, () -> System.nanoTime() / 1_000_000L, Thread::sleep, TIMEOUT_MS);
+        this(DEFAULT_BASE_URL, true, random, () -> System.nanoTime() / 1_000_000L, Thread::sleep, TIMEOUT_MS);
     }
 
-    /** Test constructor: any URL (e.g. a local test server), fake clock and sleeper, short timeouts. */
-    ApiQuestionSource(String url, Random random, LongSupplier clockMillis, Sleeper sleeper, int timeoutMs) {
-        try {
-            this.url = URI.create(url).toURL();
-        } catch (IOException | IllegalArgumentException e) {
-            throw new IllegalArgumentException("bad API URL: " + url, e);
-        }
+    /** Test constructor without session tokens: one question request per load. */
+    ApiQuestionSource(String baseUrl, Random random, LongSupplier clockMillis, Sleeper sleeper, int timeoutMs) {
+        this(baseUrl, false, random, clockMillis, sleeper, timeoutMs);
+    }
+
+    /**
+     * Test constructor: any base URL (e.g. a local test server, {@code http://127.0.0.1:port}),
+     * fake clock and sleeper, short timeouts.
+     */
+    ApiQuestionSource(String baseUrl, boolean useToken, Random random, LongSupplier clockMillis,
+                      Sleeper sleeper, int timeoutMs) {
+        toUrl(baseUrl + QUESTIONS_PATH);                     // fail fast on a bad base URL
+        this.baseUrl = baseUrl;
+        this.useToken = useToken;
         this.random = random;
         this.clockMillis = clockMillis;
         this.sleeper = sleeper;
@@ -117,11 +162,76 @@ public final class ApiQuestionSource implements QuestionSource {
 
     @Override
     public synchronized List<Question> load() throws IOException {
-        waitForRateLimit();
-        String body = fetch();
-        List<Question> questions = parse(body);
-        log("Fetched " + questions.size() + " questions from " + describe() + ".");
-        return questions;
+        if (useToken && token == null) obtainToken();
+
+        for (int attempt = 1; ; attempt++) {
+            JsonObject root = parseRoot(get(questionsUrl()));
+            int code = responseCode(root);
+            if (code == 0) {
+                List<Question> questions = parseResults(root);
+                log("Fetched " + questions.size() + " IT questions from " + describe()
+                        + (token != null ? " (session token)." : " (no session token; questions may repeat)."));
+                return questions;
+            }
+
+            String what = "API response_code " + code + " (" + responseCodeMeaning(code) + ")";
+            boolean tokenProblem = token != null && (code == 3 || code == 4 || code == 1);
+            if (!tokenProblem) throw new IOException(what);
+            if (attempt >= MAX_QUESTION_REQUESTS_PER_LOAD) {
+                if (code == 3) token = null;                 // the next load asks for a new one
+                throw new IOException(what + " after " + attempt + " question requests;"
+                        + " the session token will be fixed on a later load");
+            }
+            if (code == 3) {
+                log(what + ": the session token is unknown to the API. Requesting a new one.");
+                token = null;
+                obtainToken();
+            } else {
+                log(what + ": every question for this token has been used. Resetting the token.");
+                resetToken();
+            }
+        }
+    }
+
+    // ── Session token (memory only, never logged) ────────────────────────
+
+    /** Request a new token. On failure, log it and continue without a token. */
+    private void obtainToken() throws InterruptedIOException {
+        token = tokenCall(baseUrl + TOKEN_REQUEST_PATH, "request");
+        if (token != null) log("Got a new session token (kept in memory only).");
+    }
+
+    /** Reset the current token so its questions can be returned again. */
+    private void resetToken() throws InterruptedIOException {
+        token = tokenCall(baseUrl + TOKEN_RESET_PATH + token, "reset");
+        if (token != null) log("Session token reset.");
+    }
+
+    /** One token call; returns the token, or null (after logging why) on any failure but an interrupt. */
+    private String tokenCall(String url, String what) throws InterruptedIOException {
+        try {
+            JsonObject root = parseRoot(get(url));
+            int code = responseCode(root);
+            if (code != 0) {
+                throw new IOException("response_code " + code + " (" + responseCodeMeaning(code) + ")");
+            }
+            JsonElement t = root.get("token");
+            if (t == null || !t.isJsonPrimitive() || !t.getAsJsonPrimitive().isString()
+                    || !t.getAsString().matches("[A-Za-z0-9]{1,128}")) {
+                throw new IOException("reply has no valid token");
+            }
+            return t.getAsString();
+        } catch (InterruptedIOException e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {
+            log("Session token " + what + " failed (" + e.getMessage() + "); fetching without a token,"
+                    + " so questions may repeat. A later load will try again.");
+            return null;
+        }
+    }
+
+    private String questionsUrl() {
+        return baseUrl + QUESTIONS_PATH + (token != null ? "&token=" + token : "");
     }
 
     /** Abort an in-flight request (closes its socket) and refuse further loads. */
@@ -155,7 +265,21 @@ public final class ApiQuestionSource implements QuestionSource {
 
     // ── 2. HTTP GET ───────────────────────────────────────────────────────
 
-    private String fetch() throws IOException {
+    /** Every HTTP call goes through here: rate limit first, then the GET. */
+    private String get(String url) throws IOException {
+        waitForRateLimit();
+        return fetch(toUrl(url));
+    }
+
+    private static URL toUrl(String url) {
+        try {
+            return URI.create(url).toURL();
+        } catch (IOException | IllegalArgumentException e) {
+            throw new IllegalArgumentException("bad API URL", e);
+        }
+    }
+
+    private String fetch(URL url) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setConnectTimeout(timeoutMs);
         conn.setReadTimeout(timeoutMs);
@@ -195,24 +319,33 @@ public final class ApiQuestionSource implements QuestionSource {
      * @throws IOException for malformed JSON, a nonzero response_code, or no usable question
      */
     List<Question> parse(String body) throws IOException {
-        JsonObject root;
+        JsonObject root = parseRoot(body);
+        int code = responseCode(root);
+        if (code != 0) {
+            throw new IOException("API response_code " + code + " (" + responseCodeMeaning(code) + ")");
+        }
+        return parseResults(root);
+    }
+
+    private static JsonObject parseRoot(String body) throws IOException {
         try {
             JsonElement el = JsonParser.parseString(body);
             if (!el.isJsonObject()) throw new IOException("malformed JSON: top level is not an object");
-            root = el.getAsJsonObject();
+            return el.getAsJsonObject();
         } catch (JsonParseException e) {
             throw new IOException("malformed JSON: " + e.getMessage(), e);
         }
+    }
 
+    private static int responseCode(JsonObject root) throws IOException {
         JsonElement rc = root.get("response_code");
         if (rc == null || !rc.isJsonPrimitive() || !rc.getAsJsonPrimitive().isNumber()) {
             throw new IOException("malformed JSON: missing response_code");
         }
-        int code = rc.getAsInt();
-        if (code != 0) {
-            throw new IOException("API response_code " + code + " (" + responseCodeMeaning(code) + ")");
-        }
+        return rc.getAsInt();
+    }
 
+    private List<Question> parseResults(JsonObject root) throws IOException {
         JsonElement results = root.get("results");
         if (results == null || !results.isJsonArray()) {
             throw new IOException("malformed JSON: missing results array");

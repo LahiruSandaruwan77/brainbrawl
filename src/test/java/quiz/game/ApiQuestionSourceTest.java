@@ -239,7 +239,8 @@ class ApiQuestionSourceTest {
     void productionTimeoutsAreFiveSeconds() {
         assertEquals(5_000, ApiQuestionSource.TIMEOUT_MS);
         assertEquals(5_000L, ApiQuestionSource.MIN_REQUEST_GAP_MS);
-        assertEquals("https://opentdb.com/api.php?amount=10&type=multiple&encode=url3986",
+        // Changed with the IT-only request: category=18 added, the other parameters unchanged.
+        assertEquals("https://opentdb.com/api.php?amount=10&category=18&type=multiple&encode=url3986",
                 ApiQuestionSource.DEFAULT_URL);
     }
 
