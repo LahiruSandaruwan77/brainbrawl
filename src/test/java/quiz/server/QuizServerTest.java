@@ -80,13 +80,48 @@ class QuizServerTest {
     // ── 2 ────────────────────────────────────────────────────────────────
 
     @Test
-    void lineSplitAcrossTwoWritesIsOneLine() throws Exception {
+    void completeCommandThenPartialJoinAcrossWrites() throws Exception {
         startServer(NO_AUTO_START);
         TestClient c = connect();
-        c.sendRaw("JOI");
-        Thread.sleep(150);                           // make the server see a partial line first
-        c.sendRaw("N|carol\n");
+        c.sendRaw("HELLO\nJO");
+        // Wait for the complete command's reply before sending the remaining fragments.
+        assertEquals("ERROR|unknown command", c.readLine());
+        c.sendRaw("IN|");
+        c.sendRaw("carol");
+        c.sendRaw("\n");
         assertEquals("WELCOME|carol", c.readLine());
+    }
+
+    @Test
+    void crlfJoinPreservesUtf8CharacterSplitAcrossWrites() throws Exception {
+        startServer(NO_AUTO_START);
+        TestClient c = connect();
+        byte[] firstWrite = "HELLO\r\nJOIN|Jos\u00e9".getBytes(StandardCharsets.UTF_8);
+        c.sendRaw(firstWrite, 0, firstWrite.length - 1);
+        assertEquals("ERROR|unknown command", c.readLine());
+        c.sendRaw(firstWrite, firstWrite.length - 1, 1);
+        c.sendRaw("\r");
+        c.sendRaw("\n");
+        assertEquals("WELCOME|Jos\u00e9", c.readLine());
+    }
+
+    @Test
+    void acceptsExact4096ByteFrameIncludingLf() throws Exception {
+        startServer(NO_AUTO_START);
+        TestClient c = connect();
+        c.sendRaw("X".repeat(4095) + "\nJOIN|alice\n");
+        assertEquals("ERROR|unknown command", c.readLine());
+        assertEquals("WELCOME|alice", c.readLine());
+    }
+
+    @Test
+    void eofDoesNotDispatchAnUnfinishedCommand() throws Exception {
+        startServer(NO_AUTO_START);
+        TestClient c = connect();
+        c.sendRaw("HELLO\nJOIN|alice");
+        assertEquals("ERROR|unknown command", c.readLine());
+        c.socket.shutdownOutput();
+        assertNull(c.in.readLine(), "an unfinished JOIN must produce no response before EOF");
     }
 
     // ── 3 ────────────────────────────────────────────────────────────────
@@ -97,7 +132,7 @@ class QuizServerTest {
         TestClient c = connect();
         c.sendRaw("JOIN|dave\nHELLO\n");             // one TCP write, two lines
         assertEquals("WELCOME|dave", c.readLine());
-        assertTrue(c.readLine().startsWith("ERROR|"), "second line (unknown) must get ERROR");
+        assertEquals("ERROR|unknown command", c.readLine());
     }
 
     // ── 4 ────────────────────────────────────────────────────────────────
@@ -152,12 +187,11 @@ class QuizServerTest {
         alice.send("ANSWER|q1|B");                   // correct
         bob.send("ANSWER|q1|C");                     // wrong
 
-        for (TestClient c : List.of(alice, bob)) {
-            assertEquals("RESULT|q1|B", c.readLine());
-            String scores = c.readLine();
-            assertTrue(scores.startsWith("SCORES|alice:"), "alice leads: " + scores);
-            assertTrue(scores.endsWith(",bob:0"), "bob has 0: " + scores);
-        }
+        assertEquals("RESULT|q1|B", alice.readLine());
+        assertEquals("RESULT|q1|B", bob.readLine());
+        String scores = alice.readLine();
+        assertTrue(scores.matches("SCORES\\|alice:[1-9][0-9]*,bob:0"), scores);
+        assertEquals(scores, bob.readLine(), "both clients receive the same leaderboard");
         // END arrives after the engine's 3 s reveal pause.
         assertEquals("END|alice", alice.readLine());
         assertEquals("END|alice", bob.readLine());
@@ -316,7 +350,12 @@ class QuizServerTest {
         void send(String line) throws IOException { sendRaw(line + "\n"); }
 
         void sendRaw(String s) throws IOException {
-            out.write(s.getBytes(StandardCharsets.UTF_8));
+            byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
+            sendRaw(bytes, 0, bytes.length);
+        }
+
+        void sendRaw(byte[] bytes, int offset, int length) throws IOException {
+            out.write(bytes, offset, length);
             out.flush();
         }
 
