@@ -6,8 +6,10 @@ Developed for IN3111 Network Programming, Assignment 02.
 ## How it works
 - One server handles many players on a single thread using a `Selector`.
 - Players join, receive each question at the same time, answer against a timer, and a live leaderboard is broadcast after every round.
-- Every game gets a new question set: 10 questions from the [Open Trivia Database](https://opentdb.com),
-  or the local question file (shuffled) when the API is unavailable.
+- Questions are IT only (networking, programming, databases, operating systems, hardware).
+- Every game gets a new set of 10 questions: from the [Open Trivia Database](https://opentdb.com)
+  category "Science: Computers", or 10 picked at random from the local IT question file when
+  the API is unavailable.
 
 ## Package layout and ownership
 
@@ -81,17 +83,34 @@ another one after every game, so each game gets a new set:
 
 | Arguments | Source |
 |---|---|
-| none (default) | [Open Trivia Database](https://opentdb.com): 10 multiple-choice questions over HTTPS. On a network error, timeout, bad HTTP status, nonzero `response_code`, malformed JSON or empty result, it logs the reason and uses the local file lookup below. |
+| none (default) | [Open Trivia Database](https://opentdb.com): 10 multiple-choice questions from category 18, "Science: Computers", over HTTPS. On a network error, timeout, bad HTTP status, unrecoverable `response_code`, malformed JSON or empty result, it logs the reason and uses the local file lookup below. |
 | `--offline` | Local file lookup only: `src/main/resources/questions.txt`, otherwise `questions.txt` on the classpath. |
 | a file path | That file only. |
 
-The local file is shuffled on every load. API questions get time limits by
-difficulty (easy 10 s, medium 12 s, hard 15 s) and ids `api1`, `api2`, …
-that are never reused while the server runs. The server makes at most one API
-request per load, and starts two requests at least 5 s apart (the API's
-limit). Loads after startup run on a background thread (`question-loader`), so
-the Selector loop never waits for the network. If both the API and the file
-fail, the server keeps running and tries again on the next start request.
+**Local file.** `questions.txt` holds 47 IT questions (`it01`–`it47`). Each
+game that uses a file takes 10 of its questions at random, in random order, or
+all of them if the file has fewer than 10. This applies to a file given as an
+argument too.
+
+**API.** The server asks for a session token once and keeps it in memory only.
+Requests that send the token never get a question the token has already
+received, so questions do not repeat while the server runs. If the token request
+fails, the server logs it and fetches without a token. `response_code 3` (token
+not found) gets a new token, and `response_code 4` (all questions used) resets
+the token. Either way the server tries once more, then uses the local file, and
+a later load recovers. Every API call, token calls included, starts at least 5 s
+after the previous one (the API's limit). API questions get time limits by
+difficulty (easy 10 s, medium 12 s, hard 15 s) and ids `api1`, `api2`, … that
+are never reused while the server runs.
+
+The category has a limited pool, so after many games in one run the token
+runs out and is reset, and earlier questions can come back.
+
+All loads, the first one included, run on a background thread
+(`question-loader`), so the Selector loop never waits for the network. The
+first API load takes at least 5 s (token request, then the question request).
+Players can join meanwhile. If both the API and the file fail, the server keeps
+running and tries again on the next start request.
 See [docs/api-questions-proposal.md](docs/api-questions-proposal.md) for the design.
 
 **Starting a game.** A 15 s lobby countdown (`QuizServer.LOBBY_WAIT_MS`) starts
@@ -100,7 +119,7 @@ automatically when it ends, so late players still have the full wait to join.
 If players leave and fewer than 2 remain, the countdown is cancelled; a fresh
 15 s countdown starts when 2 players are joined again.
 If the next question set is still loading when the countdown ends (or `start`
-is typed), the server logs it, keeps accepting players and starts the game as
+is typed), including right after the server starts, the server logs it, keeps accepting players and starts the game as
 soon as the set arrives, if the start conditions still hold. It never reuses
 the previous game's set.
 You can also type commands in the server console:
