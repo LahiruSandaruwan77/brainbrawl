@@ -334,6 +334,53 @@ class QuizServerQuestionLoadingTest {
         assertTrue(server.isQuestionLoaderTerminated());
     }
 
+    // ── command options ───────────────────────────────────────────────────
+
+    @Test
+    void defaultOptionsUseApiThenLocalFile() {
+        QuizServer.Options o = QuizServer.parseArgs(new String[0]);
+        assertEquals(new QuizServer.Options(5050, null, false), o);
+        assertEquals("Open Trivia Database, falling back to local question file",
+                QuizServer.buildQuestionSource(o, new java.util.Random()).describe());
+    }
+
+    @Test
+    void questionFileMeansThatFileOnly() {
+        QuizServer.Options o = QuizServer.parseArgs(new String[] {"my-questions.txt"});
+        assertEquals(new QuizServer.Options(5050, "my-questions.txt", false), o);
+        assertEquals("file my-questions.txt",
+                QuizServer.buildQuestionSource(o, new java.util.Random()).describe());
+    }
+
+    @Test
+    void offlineSkipsTheApi() {
+        QuizServer.Options o = QuizServer.parseArgs(new String[] {"--offline"});
+        assertEquals(new QuizServer.Options(5050, null, true), o);
+        assertEquals("local question file", QuizServer.buildQuestionSource(o, new java.util.Random()).describe());
+    }
+
+    @Test
+    void portStillWorksAloneAndInAnyOrder() {
+        assertEquals(new QuizServer.Options(6000, null, false), QuizServer.parseArgs(new String[] {"6000"}));
+        assertEquals(new QuizServer.Options(6000, "q.txt", false), QuizServer.parseArgs(new String[] {"6000", "q.txt"}));
+        assertEquals(new QuizServer.Options(6000, "q.txt", false), QuizServer.parseArgs(new String[] {"q.txt", "6000"}));
+        assertEquals(new QuizServer.Options(6000, null, true), QuizServer.parseArgs(new String[] {"--offline", "6000"}));
+    }
+
+    @Test
+    void fileWithOfflineIsStillThatFileOnly() {
+        QuizServer.Options o = QuizServer.parseArgs(new String[] {"q.txt", "--offline"});
+        assertEquals("file q.txt", QuizServer.buildQuestionSource(o, new java.util.Random()).describe());
+    }
+
+    @Test
+    void unknownOptionIsRejected() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> QuizServer.parseArgs(new String[] {"--online"}));
+        assertTrue(e.getMessage().contains("--online"));
+        assertTrue(e.getMessage().contains("Usage"));
+    }
+
     // ── tiny blocking test client ─────────────────────────────────────────
 
     private static final class TestClient implements AutoCloseable {

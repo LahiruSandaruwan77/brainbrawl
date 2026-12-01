@@ -2,6 +2,8 @@ package quiz.server;
 
 import quiz.common.Message;
 import quiz.common.Protocol;
+import quiz.game.ApiQuestionSource;
+import quiz.game.FallbackQuestionSource;
 import quiz.game.FileQuestionSource;
 import quiz.game.GameListener;
 import quiz.game.Question;
@@ -821,25 +823,63 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
     //  main
     // ══════════════════════════════════════════════════════════════════════
 
+    static final String USAGE =
+            "Usage: QuizServer [port] [questionsFile] [--offline]   (any order, all optional)";
+
+    /** Parsed command line. {@code questionFile} is null unless one was given. */
+    record Options(int port, String questionFile, boolean offline) { }
+
     /**
-     * Usage: {@code QuizServer [port] [questionsFile]} (either order, both optional).
-     * A numeric argument is the port; anything else is the question file.
-     * Without a file: src/main/resources/questions.txt, then the classpath.
+     * {@code [port] [questionsFile] [--offline]} in any order. A numeric
+     * argument is the port; {@code --offline} skips the API; anything else is
+     * the question file (the last one wins, as before).
+     *
+     * @throws IllegalArgumentException for an unknown {@code --option}
      */
-    public static void main(String[] args) throws Exception {
+    static Options parseArgs(String[] args) {
         int port = Protocol.PORT;
-        String questionsFile = null;
+        String questionFile = null;
+        boolean offline = false;
         for (String a : args) {
-            if (a.matches("\\d+")) port = Integer.parseInt(a);
-            else questionsFile = a;
+            if (a.equals("--offline")) offline = true;
+            else if (a.startsWith("--")) throw new IllegalArgumentException("Unknown option " + a + "\n" + USAGE);
+            else if (a.matches("\\d+")) port = Integer.parseInt(a);
+            else questionFile = a;
+        }
+        return new Options(port, questionFile, offline);
+    }
+
+    /**
+     * <ul>
+     *   <li>a question file given: that file only (no API, no other file)</li>
+     *   <li>{@code --offline}: the usual local file lookup only</li>
+     *   <li>default: Open Trivia Database, falling back to the usual local file lookup</li>
+     * </ul>
+     */
+    static QuestionSource buildQuestionSource(Options options, Random random) {
+        if (options.questionFile() != null) {
+            return new FileQuestionSource(Path.of(options.questionFile()), random);
+        }
+        QuestionSource local = FileQuestionSource.defaultLookup(random);
+        if (options.offline()) return local;
+        return new FallbackQuestionSource(new ApiQuestionSource(random), local);
+    }
+
+    /** See {@link #USAGE}. */
+    public static void main(String[] args) throws Exception {
+        Options options;
+        try {
+            options = parseArgs(args);
+        } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
+            System.exit(2);
+            return;
         }
 
-        QuestionSource source = questionsFile != null
-                ? new FileQuestionSource(Path.of(questionsFile), new Random())
-                : FileQuestionSource.defaultLookup(new Random());
+        QuestionSource source = buildQuestionSource(options, new Random());
         log("Question source: " + source.describe() + ".");
 
-        QuizServer server = new QuizServer(port, source, LOBBY_WAIT_MS);
+        QuizServer server = new QuizServer(options.port(), source, LOBBY_WAIT_MS);
         log("Console commands: start | status | quit");
         server.startConsoleThread();
         server.run();                                    // the Selector loop runs on main
