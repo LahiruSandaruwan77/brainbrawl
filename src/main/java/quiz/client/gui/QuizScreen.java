@@ -29,7 +29,13 @@ public class QuizScreen extends VBox {
     private Timeline timer;
     private int remainingSeconds;
     private String questionId;
-    private boolean answered;
+
+    // Options can no longer change (submitted, time up, or result shown).
+    private boolean locked;
+
+    // Choice actually sent to the server for this question, or null if none.
+    // Separate from "locked": selecting without submitting must not count.
+    private String submittedChoice;
 
     private Consumer<String> answerHandler;
 
@@ -85,7 +91,7 @@ public class QuizScreen extends VBox {
                 (observable, oldValue, newValue) -> {
 
                     submitButton.setDisable(
-                            newValue == null || answered
+                            newValue == null || locked
                     );
                 }
         );
@@ -121,7 +127,8 @@ public class QuizScreen extends VBox {
         stopTimer();
 
         questionId = id;
-        answered = false;
+        locked = false;
+        submittedChoice = null;
 
         questionNumber.setText("Question: " + id);
         questionText.setText(text);
@@ -186,7 +193,7 @@ public class QuizScreen extends VBox {
 
         Toggle selected = answers.getSelectedToggle();
 
-        if (selected == null || answered) {
+        if (selected == null || locked) {
             return;
         }
 
@@ -200,6 +207,8 @@ public class QuizScreen extends VBox {
         lockAnswers();
         stopTimer();
 
+        submittedChoice = choice;
+
         statusLabel.setText(
                 "Answer submitted. Waiting for result..."
         );
@@ -211,7 +220,7 @@ public class QuizScreen extends VBox {
 
     private void lockAnswers() {
 
-        answered = true;
+        locked = true;
 
         submitButton.setDisable(true);
 
@@ -225,18 +234,23 @@ public class QuizScreen extends VBox {
         stopTimer();
         lockAnswers();
 
-        Toggle selected = answers.getSelectedToggle();
+        // Judge only what was actually sent, never a selected-but-unsent option.
+        if (submittedChoice == null) {
 
-        boolean correct = selected != null &&
-                correctChoice.equals(
-                        selected.getUserData().toString()
-                );
+            statusLabel.setText(
+                    "No answer submitted. Correct answer: " + correctChoice
+            );
 
-        statusLabel.setText(
-                correct
-                        ? "Correct answer!"
-                        : "Correct answer: " + correctChoice
-        );
+        } else if (correctChoice.equals(submittedChoice)) {
+
+            statusLabel.setText("Correct answer!");
+
+        } else {
+
+            statusLabel.setText(
+                    "Correct answer: " + correctChoice
+            );
+        }
     }
 
     public void setScore(int score) {
