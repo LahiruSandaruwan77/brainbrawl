@@ -1,14 +1,62 @@
-# BrainBrawl Question Bank
+# BrainBrawl Question Bank (IT)
 # Format: id|text|optA|optB|optC|optD|correctIndex|timeLimitSec
 # correctIndex: 0=A  1=B  2=C  3=D
+# Each game uses 10 questions chosen at random from this file.
+# Keep text <= 70 characters and options <= 30 characters so they fit the client.
 
-q01|What is the capital of France?|Berlin|London|Paris|Rome|2|12
-q02|How many sides does a hexagon have?|4|5|6|8|2|10
-q03|Which element has the chemical symbol Au?|Argon|Arsenic|Gold|Aluminium|2|12
-q04|Who wrote Romeo and Juliet?|Charles Dickens|Jane Austen|William Shakespeare|Leo Tolstoy|2|15
-q05|What is the largest planet in our solar system?|Saturn|Neptune|Uranus|Jupiter|3|12
-q06|In which year did World War II end?|1943|1944|1946|1945|3|15
-q07|What does CPU stand for?|Core Processing Unit|Central Programming Unit|Central Processing Unit|Computer Power Unit|2|12
-q08|How many continents are on Earth?|5|6|7|8|2|10
-q09|What is the chemical formula for water?|CO2|H2O2|H2O|NaCl|2|10
-q10|How many bits are in a byte?|4|8|16|32|1|10
+# ── Networking: TCP, UDP, IP, sockets, Java NIO ─────────────────────────
+it01|Which transport protocol gives reliable, in-order delivery?|UDP|ICMP|TCP|ARP|2|12
+it02|How many bits are in an IPv4 address?|32|48|64|128|0|10
+it03|How many bits are in an IPv6 address?|32|64|256|128|3|10
+it04|Which segment starts the TCP three-way handshake?|ACK|SYN|FIN|RST|1|12
+it05|Which protocol sends datagrams without a connection?|TCP|SSH|FTP|UDP|3|12
+it06|What is the default port for HTTPS?|80|443|8080|21|1|10
+it07|Which port does DNS normally use?|53|25|22|110|0|10
+it08|Which protocol maps an IPv4 address to a MAC address?|DNS|DHCP|ARP|NAT|2|12
+it09|Which protocol gives a host an IP address automatically?|ARP|SMTP|ICMP|DHCP|3|12
+it10|What is the IPv4 loopback address?|127.0.0.1|192.168.0.1|10.0.0.1|255.255.255.0|0|10
+it11|Which HTTP status code means Not Found?|200|301|500|404|3|10
+it12|At which OSI layer does IP work?|Transport|Network|Data link|Session|1|12
+it13|In Java NIO, which class lets one thread watch many channels?|Buffer|Socket|Selector|Thread|2|12
+it14|Which ByteBuffer method switches it from writing to reading?|flip()|clear()|compact()|mark()|0|15
+it15|Which interest op means a ServerSocketChannel can accept?|OP_READ|OP_WRITE|OP_CONNECT|OP_ACCEPT|3|12
+it16|What mode must a channel be in to register with a Selector?|Blocking|Non-blocking|Closed|Read-only|1|15
+it17|Which java.net class sends and receives UDP packets?|Socket|ServerSocket|DatagramSocket|URL|2|12
+
+# ── Programming ─────────────────────────────────────────────────────────
+it18|Which Java keyword stops a variable from being reassigned?|final|static|const|volatile|0|12
+it19|What is the time complexity of binary search?|O(n)|O(log n)|O(n log n)|O(1)|1|12
+it20|Which data structure is last-in, first-out?|Queue|Linked list|Stack|Hash table|2|10
+it21|Which Java collection rejects duplicate elements?|ArrayList|LinkedList|ArrayDeque|HashSet|3|12
+it22|What does JVM stand for?|Java Virtual Machine|Java Variable Method|Joint Virtual Memory|Java Visual Model|0|10
+it23|Which Java keyword starts a block that handles an exception?|throw|throws|catch|finally|2|12
+it24|What is hexadecimal 0x1F in decimal?|15|16|32|31|3|15
+it25|What is binary 1010 in decimal?|8|10|12|5|1|12
+it26|Which sort is O(n log n) even in the worst case?|Quicksort|Merge sort|Bubble sort|Insertion sort|1|15
+it27|Which Git command records staged changes in the repository?|git push|git add|git clone|git commit|3|12
+it28|For two Java objects, what does == compare?|Their contents|Their hash codes|Their references|Their classes|2|15
+it29|Which Java interface describes a task to run on a thread?|Runnable|Iterable|Comparable|Cloneable|0|12
+
+# ── Databases ───────────────────────────────────────────────────────────
+it30|Which SQL statement reads rows from a table?|INSERT|UPDATE|DELETE|SELECT|3|10
+it31|Which SQL clause filters groups after GROUP BY?|WHERE|HAVING|ORDER BY|LIMIT|1|12
+it32|What does the A in ACID stand for?|Atomicity|Availability|Accuracy|Authentication|0|12
+it33|Which key uniquely identifies each row in a table?|Foreign key|Search key|Primary key|Sort key|2|12
+it34|Which join returns only rows that match in both tables?|LEFT JOIN|CROSS JOIN|FULL OUTER JOIN|INNER JOIN|3|15
+it35|What does SQL stand for?|Simple Query Language|Structured Query Language|Sequential Query Logic|Standard Question Language|1|10
+it36|Which Java API connects programs to relational databases?|JDBC|JMS|JAXB|JNDI|0|12
+
+# ── Operating systems ───────────────────────────────────────────────────
+it37|Which OS component shares CPU time between processes?|Compiler|Linker|Scheduler|Bootloader|2|12
+it38|Two threads wait for each other forever. What is this?|Race condition|Deadlock|Livelock|Starvation|1|12
+it39|Which Linux command lists the files in a directory?|cd|pwd|rm|ls|3|10
+it40|Which Linux command shows running processes?|ps|ls|cat|mv|0|10
+it41|Which Unix file mode gives only the owner read, write and execute?|777|755|700|644|2|15
+
+# ── Hardware ────────────────────────────────────────────────────────────
+it42|How many bits are in a byte?|4|8|16|32|1|10
+it43|Which memory loses its contents when power is off?|ROM|SSD|HDD|RAM|3|12
+it44|What does GPU stand for?|Graphics Processing Unit|General Processing Unit|Graphical Program Utility|Grid Power Unit|0|10
+it45|Which is the fastest storage inside a CPU?|L3 cache|Registers|Main memory|L2 cache|1|12
+it46|How many bytes are in one kibibyte (KiB)?|1000|512|1024|2048|2|10
+it47|What does ALU stand for?|Address Lookup Unit|Array Load Unit|Advanced Logic Utility|Arithmetic Logic Unit|3|12
