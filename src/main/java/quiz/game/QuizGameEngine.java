@@ -58,6 +58,7 @@ public class QuizGameEngine implements GameEngine {
     /**
      * Sum of answer-latency milliseconds per player across all rounds.
      * Lower is better for tie-breaking when scores are equal.
+     * A round with no answer counts as the question's full time limit.
      */
     private final Map<String, Long> totalAnswerMs = new LinkedHashMap<>();
 
@@ -245,6 +246,9 @@ public class QuizGameEngine implements GameEngine {
      *
      * <p>Scoring: correct answer = 1000 + ⌊500 × remainingMs / limitMs⌋ (bonus for speed).
      * Wrong answer or no answer = 0 points.
+     *
+     * <p>Tie-break time: an answer adds its latency; no answer adds the full
+     * time limit, so a silent player never beats one who tried.
      */
     private void endRound() {
         String correctLetter = indexToLetter(current.correctIndex());
@@ -253,7 +257,11 @@ public class QuizGameEngine implements GameEngine {
         // Award points to every player still in the game
         for (String player : new ArrayList<>(scores.keySet())) {
             AnswerRecord rec = roundAnswers.get(player);
-            if (rec == null) continue;   // no answer → 0 points, skip
+            if (rec == null) {
+                // no answer → 0 points, but count the whole time limit for tie-breaking
+                totalAnswerMs.merge(player, limitMs, Long::sum);
+                continue;
+            }
 
             // Accumulate answer latency for tie-breaking (even for wrong answers)
             long latency = rec.timeMs() - questionStartMs;

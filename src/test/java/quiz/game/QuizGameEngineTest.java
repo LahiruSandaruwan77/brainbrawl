@@ -243,6 +243,28 @@ class QuizGameEngineTest {
     }
 
     @Test
+    void tiebreakerWrongAnswerBeatsNoAnswer() {
+        /*
+         * Both players end on 0 points. Zed answered wrong very late (9 s);
+         * Aaron never answered. A missing answer counts as the full 10 s
+         * limit, so Zed ranks first. The silent player is deliberately the
+         * one who sorts first alphabetically, so the name rule can't hide the bug.
+         */
+        engine.join("Zed");
+        engine.join("Aaron");
+        engine.tick(0); engine.start();
+
+        engine.tick(9_000); engine.submitAnswer("Zed", "q1", "A"); // wrong, slow
+        engine.tick(10_001);                                         // Aaron silent
+
+        var ranking = engine.getRanking();
+        assertEquals(0, ranking.get(0).getValue(), "both should score 0");
+        assertEquals(0, ranking.get(1).getValue(), "both should score 0");
+        assertEquals("Zed", ranking.get(0).getKey(),
+            "a wrong answer must rank above no answer at all");
+    }
+
+    @Test
     void tiebreakerAlphabeticalWhenScoreAndTimeIdentical() {
         /*
          * Both players answer at the same tick → identical score and
