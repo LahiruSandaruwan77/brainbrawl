@@ -29,22 +29,38 @@ src/main/java/quiz/
 
 Member names: _fill in_
 
-## Protocol (draft, newline-delimited text)
-| Direction | Message |
-|---|---|
-| C -> S | `JOIN\|name` |
-| S -> C | `WELCOME\|playerId` |
-| S -> C | `QUESTION\|id\|text\|A\|B\|C\|D\|seconds` |
-| C -> S | `ANSWER\|questionId\|choice` |
-| S -> C | `RESULT\|questionId\|correctChoice` |
-| S -> C | `SCORES\|name:points,name:points,...` |
-| S -> C | `END\|winner` |
+## Protocol
+
+BrainBrawl exchanges UTF-8 text over TCP on port 5050 by default. A pipe
+(`|`) separates the case-sensitive message type from its fields and separates
+adjacent fields. Both endpoints send one LF (`\n`) after each message. The
+server also accepts CRLF (`\r\n`). Fields use an unescaped format, so pipes
+and line endings are reserved.
+
+| Direction | Message | Meaning |
+|---|---|---|
+| Client → server | `JOIN\|name` | Request to join the lobby with a username. |
+| Server → client | `WELCOME\|name` | Confirm the accepted username. |
+| Server → client | `QUESTION\|questionId\|text\|optionA\|optionB\|optionC\|optionD\|seconds` | Send the question, four choices, and the time limit in seconds. |
+| Client → server | `ANSWER\|questionId\|choice` | Submit a choice letter from `A` to `D` for that question. |
+| Server → client | `RESULT\|questionId\|correctChoice` | Reveal the correct choice letter. |
+| Server → client | `SCORES\|name:points,name:points,...` | Send the ranked leaderboard in a single field. Commas separate entries and a colon separates each name from its points. |
+| Server → client | `END\|winner` | Announce the winner by username. |
+| Server → client | `ERROR\|reason` | Explain a rejected request, such as an unknown command or an invalid join. |
+
+The server accepts up to 4,096 bytes per inbound frame, including the line
+ending. It disconnects a client whose buffer fills without an LF and ignores
+blank lines. TCP can deliver a frame in several reads or several frames in one
+read. The server keeps incomplete bytes until the next read and dispatches only
+complete frames. See the [Member 2 protocol notes](docs/member2-report-notes.md)
+for the framing example and [test results](docs/member2-test-results.md) for the
+verification record.
 
 ## Build and run
 Requires JDK 17+ and Maven. Run everything from the project root.
 
 ```
-mvn clean test                      # build + run all tests (engine and server)
+mvn clean test                      # build + run unit and integration tests
 
 mvn compile exec:java               # start the server on port 5050
 mvn compile exec:java -Dexec.args="6000 my-questions.txt"   # optional port and/or question file

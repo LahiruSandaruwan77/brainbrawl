@@ -1,5 +1,7 @@
 package quiz.client;
 
+import quiz.common.Message;
+
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -107,7 +109,7 @@ public class ClientConnection implements AutoCloseable {
         }
 
         ByteBuffer buffer = ByteBuffer.wrap(
-                (message + "\n")
+                Message.decode(message).encode()
                         .getBytes(StandardCharsets.UTF_8)
         );
 

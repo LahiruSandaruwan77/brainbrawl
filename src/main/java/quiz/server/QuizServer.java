@@ -80,8 +80,6 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
     /** Longest player name we accept. */
     private static final int MAX_NAME_LENGTH = 20;
 
-    // TODO(Member 2): add ERROR to Protocol and use Protocol.ERROR here.
-    private static final String ERROR = "ERROR";
 
     // ── NIO core ──────────────────────────────────────────────────────────
 
@@ -235,7 +233,6 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
      *   compact()→ move the unfinished tail to the front, back to "write mode"
      * </pre>
      */
-    // TODO(Member 2): replace the line extraction with Protocol's frame reader.
     private void read(SelectionKey key) throws IOException {
         ClientSession session = (ClientSession) key.attachment();
         ByteBuffer buf = session.getReadBuffer();
@@ -246,32 +243,15 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
             return;
         }
 
-        buf.flip();
-        int newline;
-        while ((newline = indexOf(buf, (byte) Protocol.TERMINATOR)) >= 0) {
-            byte[] lineBytes = new byte[newline - buf.position()];
-            buf.get(lineBytes);
-            buf.get();                                   // skip the '\n' itself
-            String line = new String(lineBytes, StandardCharsets.UTF_8);
-            if (line.endsWith("\r")) line = line.substring(0, line.length() - 1);  // tolerate CRLF
-
+        for (String line : Protocol.readFrames(buf)) {
             handleLine(session, line);
             if (!session.getChannel().isOpen()) return;  // handling may have closed it
         }
-        buf.compact();
 
         // Buffer completely full and still no '\n' → line is too long. Protect the server.
         if (!buf.hasRemaining()) {
             disconnect(session, "line longer than " + ClientSession.READ_BUFFER_SIZE + " bytes");
         }
-    }
-
-    /** Position of the first {@code b} between position and limit, or -1. */
-    private static int indexOf(ByteBuffer buf, byte b) {
-        for (int i = buf.position(); i < buf.limit(); i++) {
-            if (buf.get(i) == b) return i;
-        }
-        return -1;
     }
 
     // ── Protocol handling ─────────────────────────────────────────────────
@@ -280,27 +260,26 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
     private void handleLine(ClientSession session, String line) {
         if (line.isBlank()) return;                      // ignore empty keep-alive lines
 
-        // TODO(Member 2): replace with Message.decode(line).
-        String[] parts = line.split("\\|", -1);
-        switch (parts[0]) {
-            case Protocol.JOIN   -> handleJoin(session, parts);
-            case Protocol.ANSWER -> handleAnswer(session, parts);
+        Message message = Message.decode(line);
+        switch (message.getType()) {
+            case Protocol.JOIN   -> handleJoin(session, message.getFields());
+            case Protocol.ANSWER -> handleAnswer(session, message.getFields());
             default              -> sendError(session, "unknown command");
         }
     }
 
     /** JOIN|name */
-    private void handleJoin(ClientSession session, String[] parts) {
+    private void handleJoin(ClientSession session, String[] fields) {
         if (session.getName() != null) {
             log(session.getName() + " sent a second JOIN — ignored.");
             return;
         }
-        if (parts.length != 2) {
+        if (fields.length != 1) {
             sendError(session, "malformed JOIN");
             return;
         }
 
-        String name = parts[1].strip();
+        String name = fields[0].strip();
         // Pick a helpful reason first; the engine has the final say.
         if (engine.getState() != QuizGameEngine.State.LOBBY) {
             sendError(session, "game already started");
@@ -336,17 +315,17 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
     }
 
     /** ANSWER|questionId|choice */
-    private void handleAnswer(ClientSession session, String[] parts) {
+    private void handleAnswer(ClientSession session, String[] fields) {
         if (session.getName() == null) {
             sendError(session, "join first");
             return;
         }
-        if (parts.length != 3) {
+        if (fields.length != 2) {
             sendError(session, "malformed ANSWER");
             return;
         }
         // The engine silently ignores wrong question ids, late or duplicate answers.
-        engine.submitAnswer(session.getName(), parts[1], parts[2].strip());
+        engine.submitAnswer(session.getName(), fields[0], fields[1].strip());
     }
 
     // ── Lobby / game start ────────────────────────────────────────────────
@@ -467,7 +446,7 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
     // ── Non-blocking writes (OP_WRITE) ────────────────────────────────────
 
     private void sendError(ClientSession session, String reason) {
-        send(session, new Message(ERROR, reason));
+        send(session, new Message(Protocol.ERROR, reason));
     }
 
     /**
@@ -481,19 +460,12 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
     private void send(ClientSession session, Message m) {
         if (!session.isOpen() || pendingCloses.contains(session)) return;
         try {
-            if (!session.enqueue(encode(m))) {
+            if (!session.enqueue(m.encode())) {
                 pendingCloses.add(session);   // too slow: > MAX_QUEUED_BYTES waiting
             }
         } catch (IOException e) {
             pendingCloses.add(session);       // peer reset / broken pipe
         }
-    }
-
-    /** TYPE|f1|f2...\n — TODO(Member 2): replace with Message.encode(). */
-    private static String encode(Message m) {
-        String[] fields = m.getFields();
-        if (fields == null || fields.length == 0) return m.getType() + Protocol.TERMINATOR;
-        return m.getType() + Protocol.DELIMITER + String.join("|", fields) + Protocol.TERMINATOR;
     }
 
     // ══════════════════════════════════════════════════════════════════════

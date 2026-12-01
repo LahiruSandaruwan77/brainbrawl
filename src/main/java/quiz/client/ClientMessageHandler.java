@@ -1,5 +1,8 @@
 package quiz.client;
 
+import quiz.common.Message;
+import quiz.common.Protocol;
+
 import java.util.function.Consumer;
 
 public class ClientMessageHandler {
@@ -33,31 +36,36 @@ public class ClientMessageHandler {
             return;
         }
 
-        String[] parts = message.split("\\|", -1);
+        Message decoded = Message.decode(message);
+        String[] fields = decoded.getFields();
+        // GUI callbacks expect the message type at index zero.
+        String[] parts = new String[fields.length + 1];
+        parts[0] = decoded.getType();
+        System.arraycopy(fields, 0, parts, 1, fields.length);
 
-        switch (parts[0]) {
+        switch (decoded.getType()) {
 
-            case "WELCOME":
+            case Protocol.WELCOME:
                 dispatch(parts, 2, onWelcome);
                 break;
 
-            case "QUESTION":
+            case Protocol.QUESTION:
                 dispatch(parts, 8, onQuestion);
                 break;
 
-            case "RESULT":
+            case Protocol.RESULT:
                 dispatch(parts, 3, onResult);
                 break;
 
-            case "SCORES":
+            case Protocol.SCORES:
                 dispatch(parts, 2, onScores);
                 break;
 
-            case "END":
+            case Protocol.END:
                 dispatch(parts, 2, onEnd);
                 break;
 
-            case "ERROR":
+            case Protocol.ERROR:
                 onError.accept(
                     parts.length > 1
                         ? parts[1]
