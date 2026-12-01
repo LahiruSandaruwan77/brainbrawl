@@ -69,10 +69,13 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
 
     // ── Tunables ──────────────────────────────────────────────────────────
 
-    /** Lobby auto-start: wait this long after the FIRST join (and need ≥ 2 players). */
+    /**
+     * Lobby auto-start: the countdown runs this long, starting when the lobby
+     * reaches {@link #MIN_PLAYERS}, so later players still get time to join.
+     */
     public static final long LOBBY_WAIT_MS = 15_000L;
 
-    /** Minimum players for the automatic lobby start. ("start" on the console ignores this.) */
+    /** Players needed to start the lobby countdown. ("start" on the console ignores this.) */
     public static final int MIN_PLAYERS = 2;
 
     /** select() timeout: the engine is ticked at least this often. */
@@ -95,8 +98,11 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
     /** Joined players only, by username. Connected-but-not-joined clients live only in the Selector. */
     private final Map<String, ClientSession> sessionsByName = new LinkedHashMap<>();
 
-    /** Time of the first successful JOIN in the current lobby, or -1 if the lobby is empty. */
-    private long firstJoinAt = -1L;
+    /**
+     * When the lobby countdown started: the moment the joined-player count
+     * reached {@link #MIN_PLAYERS}. -1 while fewer players are joined (no countdown).
+     */
+    private long countdownStartedAt = -1L;
 
     /** Last engine state we printed, so state changes show up on the console. */
     private QuizGameEngine.State lastPrintedState;
@@ -298,7 +304,10 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
 
         session.setName(name);
         sessionsByName.put(name, session);
-        if (firstJoinAt < 0) firstJoinAt = System.currentTimeMillis();
+        // Enough players now? Start the countdown (once; later joins don't restart it).
+        if (countdownStartedAt < 0 && sessionsByName.size() >= MIN_PLAYERS) {
+            countdownStartedAt = System.currentTimeMillis();
+        }
 
         send(session, new Message(Protocol.WELCOME, name));
         log(name + " joined.");
@@ -332,11 +341,11 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
 
     // ── Lobby / game start ────────────────────────────────────────────────
 
-    /** Auto-start: ≥ MIN_PLAYERS joined and the first join was ≥ lobbyWaitMs ago. */
+    /** Auto-start: ≥ MIN_PLAYERS joined and the countdown started ≥ lobbyWaitMs ago. */
     private void maybeAutoStart(long now) {
         if (engine.getState() != QuizGameEngine.State.LOBBY) return;
         if (sessionsByName.size() < MIN_PLAYERS) return;
-        if (firstJoinAt < 0 || now - firstJoinAt < lobbyWaitMs) return;
+        if (countdownStartedAt < 0 || now - countdownStartedAt < lobbyWaitMs) return;
         startGame("lobby timer");
     }
 
@@ -379,7 +388,7 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
             s.setName(null);                             // old connection: no longer a player
         }
         sessionsByName.clear();
-        firstJoinAt = -1L;
+        countdownStartedAt = -1L;                        // fresh lobby: no countdown yet
         engine.reset();
 
         printStateChange();
@@ -390,11 +399,11 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
         if (engine.getState() != QuizGameEngine.State.LOBBY) return;
         int n = sessionsByName.size();
         String status = "Lobby: " + n + " player(s) " + sessionsByName.keySet();
-        if (n < MIN_PLAYERS) {
-            status += " — waiting for at least " + MIN_PLAYERS + " players (or type 'start').";
+        if (n < MIN_PLAYERS || countdownStartedAt < 0) {
+            status += " — countdown starts when " + MIN_PLAYERS + " players have joined (or type 'start').";
         } else {
-            long left = Math.max(0, lobbyWaitMs - (System.currentTimeMillis() - firstJoinAt));
-            status += " — auto-start in " + (left + 999) / 1000 + "s (or type 'start').";
+            long left = Math.max(0, lobbyWaitMs - (System.currentTimeMillis() - countdownStartedAt));
+            status += " — countdown running, auto-start in " + (left + 999) / 1000 + "s (or type 'start').";
         }
         log(status);
     }
@@ -521,7 +530,13 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
 
         log((name != null ? name : "Unjoined client " + session.getRemoteAddress())
                 + " disconnected (" + reason + ").");
-        if (sessionsByName.isEmpty()) firstJoinAt = -1L; // empty lobby: restart the timer
+        // Below MIN_PLAYERS: cancel the countdown; a fresh one starts when it is reached again.
+        if (countdownStartedAt >= 0 && sessionsByName.size() < MIN_PLAYERS) {
+            countdownStartedAt = -1L;
+            if (engine.getState() == QuizGameEngine.State.LOBBY) {
+                log("Lobby countdown cancelled: fewer than " + MIN_PLAYERS + " players.");
+            }
+        }
         if (name != null) printLobbyStatus();
     }
 

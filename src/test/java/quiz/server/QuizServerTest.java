@@ -406,6 +406,81 @@ class QuizServerTest {
         assertTrue(dave.readLine().startsWith("QUESTION|q1|"), "a new game starts from question 1");
     }
 
+    // ── Lobby countdown starts at MIN_PLAYERS ────────────────────────────
+
+    /**
+     * The second player arrives after the whole lobby wait has passed. The
+     * countdown only starts now, so a third player still has time to join.
+     */
+    @Test
+    void lateSecondPlayerStillLeavesFullWaitForAThird() throws Exception {
+        startServer(1_000);
+        TestClient alice = connect();
+        TestClient bob = connect();
+        TestClient carol = connect();
+        alice.send("JOIN|alice");
+        assertEquals("WELCOME|alice", alice.readLine());
+
+        Thread.sleep(1_500);                         // longer than the lobby wait
+
+        bob.send("JOIN|bob");
+        assertEquals("WELCOME|bob", bob.readLine());
+        carol.send("JOIN|carol");
+        assertEquals("WELCOME|carol", carol.readLine(), "the game must not start on bob's join");
+
+        // The countdown still ends and all three get the first question.
+        assertTrue(alice.readLine().startsWith("QUESTION|q1|"));
+        assertTrue(bob.readLine().startsWith("QUESTION|q1|"));
+        assertTrue(carol.readLine().startsWith("QUESTION|q1|"));
+    }
+
+    /** Dropping below MIN_PLAYERS cancels the countdown; reaching it again starts a fresh one. */
+    @Test
+    void countdownRestartsAfterAPlayerLeaves() throws Exception {
+        startServer(1_500);
+        TestClient alice = connect();
+        TestClient bob = connect();
+        alice.send("JOIN|alice");
+        assertEquals("WELCOME|alice", alice.readLine());
+        bob.send("JOIN|bob");
+        assertEquals("WELCOME|bob", bob.readLine());   // countdown starts (t = 0)
+
+        Thread.sleep(1_000);
+        bob.close();                                   // 1 player left: countdown cancelled
+
+        // Rejoin; retry briefly because the server notices the close asynchronously.
+        TestClient bob2 = connect();
+        String reply = null;
+        for (int i = 0; i < 20; i++) {
+            bob2.send("JOIN|bob");
+            reply = bob2.readLine();
+            if (reply.startsWith("WELCOME")) break;
+            Thread.sleep(50);
+        }
+        assertEquals("WELCOME|bob", reply);            // fresh countdown (t ≈ 1.0 s)
+
+        // t ≈ 1.8 s: past the OLD deadline (1.5 s), well before the new one (≈ 2.5 s).
+        Thread.sleep(800);
+        TestClient carol = connect();
+        carol.send("JOIN|carol");
+        assertEquals("WELCOME|carol", carol.readLine(), "old countdown must not have started the game");
+
+        assertTrue(alice.readLine().startsWith("QUESTION|q1|"));
+        assertTrue(bob2.readLine().startsWith("QUESTION|q1|"));
+        assertTrue(carol.readLine().startsWith("QUESTION|q1|"));
+    }
+
+    /** The console "start" command still works with a single player. */
+    @Test
+    void consoleStartWorksWithOnePlayer() throws Exception {
+        startServer(NO_AUTO_START);
+        TestClient solo = connect();
+        solo.send("JOIN|solo");
+        assertEquals("WELCOME|solo", solo.readLine());
+        server.submitConsoleCommand("start");
+        assertTrue(solo.readLine().startsWith("QUESTION|q1|"));
+    }
+
     // ── tiny blocking test client ─────────────────────────────────────────
 
     private static final class TestClient implements AutoCloseable {
