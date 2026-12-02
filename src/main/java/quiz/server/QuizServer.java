@@ -2,15 +2,18 @@ package quiz.server;
 
 import quiz.common.Message;
 import quiz.common.Protocol;
+import quiz.game.ApiQuestionSource;
+import quiz.game.FallbackQuestionSource;
+import quiz.game.FileQuestionSource;
 import quiz.game.GameListener;
 import quiz.game.Question;
-import quiz.game.QuestionLoader;
+import quiz.game.QuestionSource;
 import quiz.game.QuizGameEngine;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.InterruptedIOException;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.SelectionKey;
@@ -18,9 +21,7 @@ import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -28,9 +29,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -52,6 +56,7 @@ import java.util.concurrent.TimeUnit;
  *       We never block forever, because the game engine is time-driven.</li>
  *   <li>For each ready key: accept a new client, read from a client, or finish
  *       writing to a client whose socket buffer was full.</li>
+ *   <li>Pick up a question set finished by the loader thread (handed over via a queue).</li>
  *   <li>Run console commands (typed on another thread, handed over via a queue).</li>
  *   <li>{@code engine.tick(now)} — lets the engine end rounds / move to the next question.</li>
  *   <li>Reset to a fresh lobby once the game is over or everyone has left.</li>
@@ -59,7 +64,20 @@ import java.util.concurrent.TimeUnit;
  * </ol>
  *
  * <p>Because everything happens on one thread, the engine and the session maps
- * need no locks. The only cross-thread hand-off is the console command queue.
+ * need no locks. There are two cross-thread hand-offs, both a thread-safe
+ * queue plus {@code selector.wakeup()}: console commands, and question sets.
+ *
+ * <h3>A new question set for every game</h3>
+ * <pre>
+ *   startup, game ends, everyone left ──────► "question-loader" thread: source.load()
+ *                                              │ (API, else local file; may take seconds)
+ *        selector thread ◄── loadedSets queue + selector.wakeup() ──┘
+ *   start (timer or console) ── set ready?  yes → engine.setQuestions(set); engine.start()
+ *                                           no  → remember the request, keep accepting
+ *                                                 players, start when the set arrives
+ * </pre>
+ * The loader thread never touches the engine or the sessions. A set is used
+ * for exactly one game, so a game never replays the previous game's set.
  *
  * <p>This class is also the engine's {@link GameListener}: when the engine wants
  * to send something, it calls {@link #broadcast} / {@link #sendTo}, and we turn
@@ -119,6 +137,37 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
     /** Console thread → selector thread. Thread-safe queue + selector.wakeup(). */
     private final Queue<String> consoleCommands = new ConcurrentLinkedQueue<>();
 
+    // ── Question sets (one per game) ──────────────────────────────────────
+
+    private static final String START_CONSOLE = "console";
+    private static final String START_TIMER = "lobby timer";
+
+    private final QuestionSource questionSource;
+
+    /** Exactly ONE background thread runs every load after startup. */
+    private final ExecutorService questionLoader = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "question-loader");
+        t.setDaemon(true);                               // never keeps the JVM alive
+        return t;
+    });
+
+    /** Loader thread → selector thread. Thread-safe queue + selector.wakeup(), like console commands. */
+    private final Queue<LoadResult> loadedSets = new ConcurrentLinkedQueue<>();
+
+    /** Result of one background load: a question set, or why there is none. */
+    private record LoadResult(List<Question> questions, String error) { }
+
+    // The three fields below are used by the selector thread only.
+
+    /** The set for the next game; null while loading, after a failure, or once a game has used it. */
+    private List<Question> nextSet;
+
+    /** A background load is in flight (at most one at a time). */
+    private boolean loading;
+
+    /** A start request (console or lobby timer) waiting for {@link #nextSet}; null if none. */
+    private String pendingStart;
+
     private volatile boolean running = true;
     private volatile boolean loopStarted = false;
     private final CountDownLatch loopFinished = new CountDownLatch(1);
@@ -128,15 +177,30 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
     // ══════════════════════════════════════════════════════════════════════
 
     /**
-     * Opens the Selector and binds the listening socket right away, so the port
-     * is ready (and {@link #getPort()} is known) before {@link #run()} starts.
+     * Server that plays the same fixed question list in every game.
      *
      * @param port        TCP port, or 0 for "any free port" (used by tests)
-     * @param questions   questions for this game
+     * @param questions   questions for every game
      * @param lobbyWaitMs lobby auto-start delay (normally {@link #LOBBY_WAIT_MS})
      */
     public QuizServer(int port, List<Question> questions, long lobbyWaitMs) throws IOException {
-        this.engine = new QuizGameEngine(questions, this);   // engine calls back into us
+        this(port, fixedSource(questions), lobbyWaitMs);
+    }
+
+    /**
+     * Opens the Selector and binds the listening socket right away, so the port
+     * is ready (and {@link #getPort()} is known) before {@link #run()} starts.
+     * Then starts loading the first question set on the background loader
+     * thread; it arrives through the same queue as every later set. If that
+     * fails, the server still runs and tries again on the first start request.
+     *
+     * @param port           TCP port, or 0 for "any free port" (used by tests)
+     * @param questionSource gives a new question set before every game
+     * @param lobbyWaitMs    lobby auto-start delay (normally {@link #LOBBY_WAIT_MS})
+     */
+    public QuizServer(int port, QuestionSource questionSource, long lobbyWaitMs) throws IOException {
+        this.questionSource = questionSource;
+        this.engine = new QuizGameEngine(List.of(), this);   // engine calls back into us
         this.lobbyWaitMs = lobbyWaitMs;
         this.lastPrintedState = engine.getState();
 
@@ -148,6 +212,20 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
         serverChannel.bind(new InetSocketAddress(port));
         serverChannel.configureBlocking(false);              // required before register()
         serverChannel.register(selector, SelectionKey.OP_ACCEPT);
+
+        // 3. First question set: on the loader thread like every other load. With
+        //    session tokens and the 5 s API spacing it can take 5-25 s, so players
+        //    can join meanwhile, and a start request waits for the set as usual.
+        loadNextSetInBackground();
+    }
+
+    /** The same list for every game (used by the list constructor and tests). */
+    private static QuestionSource fixedSource(List<Question> questions) {
+        List<Question> copy = List.copyOf(questions);
+        return new QuestionSource() {
+            @Override public List<Question> load() { return copy; }
+            @Override public String describe() { return "fixed question list"; }
+        };
     }
 
     /** The port we are actually listening on (useful when constructed with port 0). */
@@ -177,10 +255,11 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
                     handleKey(key);
                 }
 
+                long now = System.currentTimeMillis();
+                collectLoadedSets(now);                  // before commands, so "start" sees a new set
                 runConsoleCommands();
 
                 // Drive the time-based game engine after EVERY wake-up.
-                long now = System.currentTimeMillis();
                 engine.tick(now);
                 maybeResetGame();
                 maybeAutoStart(now);
@@ -343,12 +422,23 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
 
     /** Auto-start: ≥ MIN_PLAYERS joined and the countdown started ≥ lobbyWaitMs ago. */
     private void maybeAutoStart(long now) {
-        if (engine.getState() != QuizGameEngine.State.LOBBY) return;
-        if (sessionsByName.size() < MIN_PLAYERS) return;
-        if (countdownStartedAt < 0 || now - countdownStartedAt < lobbyWaitMs) return;
-        startGame("lobby timer");
+        if (pendingStart != null) return;                // already requested; waiting for questions
+        if (!autoStartDue(now)) return;
+        startGame(START_TIMER);
     }
 
+    private boolean autoStartDue(long now) {
+        return engine.getState() == QuizGameEngine.State.LOBBY
+                && sessionsByName.size() >= MIN_PLAYERS
+                && countdownStartedAt >= 0
+                && now - countdownStartedAt >= lobbyWaitMs;
+    }
+
+    /**
+     * Start the next game with the next question set. If that set is not ready
+     * yet, remember the request (players can keep joining) and start when it
+     * arrives; see {@link #collectLoadedSets}. Never reuses the previous set.
+     */
     private void startGame(String reason) {
         if (engine.getState() != QuizGameEngine.State.LOBBY) {
             log("Cannot start: game is " + engine.getState() + ".");
@@ -358,8 +448,132 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
             log("Cannot start: no players have joined.");
             return;
         }
-        log("Starting game (" + reason + ") with " + sessionsByName.keySet());
+        if (nextSet == null) {
+            if (pendingStart == null || START_CONSOLE.equals(reason)) {
+                pendingStart = reason;                   // a console request beats a timer request
+            }
+            if (loading) {
+                log("Start requested (" + reason + "), but the next question set is still loading."
+                        + " Players can keep joining; the game starts when the set arrives.");
+            } else {
+                log("Start requested (" + reason + "), but there is no question set. Loading one now;"
+                        + " the game starts when it arrives.");
+                loadNextSetInBackground();
+            }
+            return;
+        }
+
+        List<Question> set = nextSet;
+        nextSet = null;                                  // one set = one game
+        pendingStart = null;
+        engine.setQuestions(set);
+        log("Starting game (" + reason + ") with " + sessionsByName.keySet()
+                + ", " + set.size() + " questions.");
         engine.start();   // engine broadcasts the first QUESTION through us
+    }
+
+    // ── Question sets: background loading ────────────────────────────────
+
+    /**
+     * Selector thread: ask the "question-loader" thread for the next set. At most
+     * one load runs at a time. The result comes back via {@link #loadedSets}.
+     */
+    private void loadNextSetInBackground() {
+        if (loading || !running) return;
+        loading = true;
+        nextSet = null;
+        log("Loading the next question set in the background (" + questionSource.describe() + ").");
+        questionLoader.execute(() -> {
+            // Runs on the loader thread: may block, must not touch engine or sessions.
+            LoadResult result;
+            try {
+                result = loadQuestionSet();
+            } catch (InterruptedIOException e) {
+                return;                                  // shutting down
+            }
+            if (!running) return;
+            loadedSets.add(result);
+            try {
+                selector.wakeup();                       // run collectLoadedSets() now
+            } catch (RuntimeException ignored) {
+                // selector closed by a concurrent shutdown: nothing to wake
+            }
+        });
+    }
+
+    /** Load one set from the source. Blocks. Never throws except on interrupt. */
+    private LoadResult loadQuestionSet() throws InterruptedIOException {
+        try {
+            List<Question> questions = questionSource.load();
+            if (questions == null || questions.isEmpty()) {
+                return new LoadResult(null, "the question source returned no questions");
+            }
+            return new LoadResult(List.copyOf(questions), null);
+        } catch (InterruptedIOException e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {
+            String m = e.getMessage();
+            return new LoadResult(null, m == null || m.isBlank() ? e.toString() : m);
+        }
+    }
+
+    /**
+     * Selector thread: take finished loads off the queue. On success the set
+     * becomes {@link #nextSet} and a waiting start request runs if its
+     * conditions still hold. On failure, log it and wait for the next start request.
+     */
+    private void collectLoadedSets(long now) {
+        LoadResult result;
+        while ((result = loadedSets.poll()) != null) {
+            loading = false;
+            String pending = pendingStart;
+            pendingStart = null;
+
+            if (result.questions() != null) {
+                nextSet = result.questions();
+                log("Next question set ready: " + nextSet.size() + " questions.");
+                if (START_CONSOLE.equals(pending)) {
+                    startGame(START_CONSOLE);
+                } else if (START_TIMER.equals(pending)) {
+                    if (autoStartDue(now)) {
+                        startGame(START_TIMER);
+                    } else {
+                        log("Not starting: the lobby countdown is no longer running.");
+                    }
+                }
+            } else {
+                logNoQuestions(result.error());
+                if (countdownStartedAt >= 0) {
+                    // Counts as the next start request: one retry per countdown, never a tight loop.
+                    countdownStartedAt = now;
+                    log("Lobby countdown restarted; it will try loading again when it ends.");
+                }
+            }
+        }
+    }
+
+    private void logNoQuestions(String reason) {
+        log("!! NO QUESTIONS AVAILABLE: " + reason);
+        log("!! The server keeps running. Loading is retried on the next start request"
+                + " (type 'start', or wait for the lobby countdown).");
+    }
+
+    /** Stop the loader thread: interrupt it, abort any HTTP request, wait briefly. */
+    private void stopQuestionLoader() {
+        questionLoader.shutdownNow();                    // interrupts a load that is waiting
+        questionSource.cancel();                         // closes an HTTP request in progress
+        try {
+            if (!questionLoader.awaitTermination(2, TimeUnit.SECONDS)) {
+                log("Question loader still busy after 2 s; it is a daemon thread and will not keep the JVM alive.");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** For tests: true once the loader thread has fully stopped. */
+    boolean isQuestionLoaderTerminated() {
+        return questionLoader.isTerminated();
     }
 
     /**
@@ -389,9 +603,11 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
         }
         sessionsByName.clear();
         countdownStartedAt = -1L;                        // fresh lobby: no countdown yet
+        pendingStart = null;
         engine.reset();
 
         printStateChange();
+        loadNextSetInBackground();                       // the next game gets a new set
         printLobbyStatus();
     }
 
@@ -435,7 +651,10 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
             switch (cmd.toLowerCase()) {
                 case "start"  -> startGame("console");
                 case "status" -> {
-                    log("State " + engine.getState() + ", players " + sessionsByName.keySet());
+                    log("State " + engine.getState() + ", players " + sessionsByName.keySet()
+                            + ", next question set: " + (nextSet != null ? nextSet.size() + " questions ready"
+                                                         : loading ? "loading" : "none (loads on next start)")
+                            + (pendingStart != null ? ", start pending (" + pendingStart + ")" : ""));
                     for (ClientSession s : sessionsByName.values()) {
                         log(String.format("  %-20s queued=%d msg / %d B, sent=%d B%s",
                                 s, s.getQueuedMessages(), s.getQueuedBytes(), s.getBytesSent(),
@@ -557,6 +776,7 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
     /** Thread-safe: ask the loop to exit. It wakes the selector so this is immediate. */
     public void stop() {
         running = false;
+        questionSource.cancel();                         // don't let an HTTP request delay shutdown
         selector.wakeup();
     }
 
@@ -578,8 +798,9 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
         }
     }
 
-    /** Close all client channels, the listening channel and the Selector. */
+    /** Stop the question loader, then close all client channels, the listening channel and the Selector. */
     private void closeEverything() {
+        stopQuestionLoader();
         if (selector.isOpen()) {
             for (SelectionKey key : selector.keys()) {
                 try { key.channel().close(); } catch (IOException ignored) { }
@@ -598,48 +819,65 @@ public class QuizServer implements GameListener, Runnable, AutoCloseable {
     //  main
     // ══════════════════════════════════════════════════════════════════════
 
+    static final String USAGE =
+            "Usage: QuizServer [port] [questionsFile] [--offline]   (any order, all optional)";
+
+    /** Parsed command line. {@code questionFile} is null unless one was given. */
+    record Options(int port, String questionFile, boolean offline) { }
+
     /**
-     * Usage: {@code QuizServer [port] [questionsFile]} (either order, both optional).
-     * A numeric argument is the port; anything else is the question file.
+     * {@code [port] [questionsFile] [--offline]} in any order. A numeric
+     * argument is the port; {@code --offline} skips the API; anything else is
+     * the question file (the last one wins, as before).
+     *
+     * @throws IllegalArgumentException for an unknown {@code --option}
      */
-    public static void main(String[] args) throws Exception {
+    static Options parseArgs(String[] args) {
         int port = Protocol.PORT;
-        String questionsFile = null;
+        String questionFile = null;
+        boolean offline = false;
         for (String a : args) {
-            if (a.matches("\\d+")) port = Integer.parseInt(a);
-            else questionsFile = a;
+            if (a.equals("--offline")) offline = true;
+            else if (a.startsWith("--")) throw new IllegalArgumentException("Unknown option " + a + "\n" + USAGE);
+            else if (a.matches("\\d+")) port = Integer.parseInt(a);
+            else questionFile = a;
         }
-
-        List<Question> questions = loadQuestions(questionsFile);
-        log("Loaded " + questions.size() + " questions.");
-
-        QuizServer server = new QuizServer(port, questions, LOBBY_WAIT_MS);
-        log("Console commands: start | status | quit");
-        server.startConsoleThread();
-        server.run();                                    // the Selector loop runs on main
+        return new Options(port, questionFile, offline);
     }
 
     /**
-     * Question source, in order: the file given on the command line,
-     * src/main/resources/questions.txt (running from the project root),
-     * then questions.txt on the classpath (e.g. inside the jar).
+     * <ul>
+     *   <li>a question file given: that file only (no API, no other file)</li>
+     *   <li>{@code --offline}: the usual local file lookup only</li>
+     *   <li>default: Open Trivia Database, falling back to the usual local file lookup</li>
+     * </ul>
      */
-    static List<Question> loadQuestions(String fileArg) throws IOException {
-        if (fileArg != null) {
-            return QuestionLoader.load(Path.of(fileArg));
+    static QuestionSource buildQuestionSource(Options options, Random random) {
+        if (options.questionFile() != null) {
+            return new FileQuestionSource(Path.of(options.questionFile()), random);
         }
-        Path projectFile = Path.of("src", "main", "resources", "questions.txt");
-        if (Files.isRegularFile(projectFile)) {
-            return QuestionLoader.load(projectFile);
+        QuestionSource local = FileQuestionSource.defaultLookup(random);
+        if (options.offline()) return local;
+        return new FallbackQuestionSource(new ApiQuestionSource(random), local);
+    }
+
+    /** See {@link #USAGE}. */
+    public static void main(String[] args) throws Exception {
+        Options options;
+        try {
+            options = parseArgs(args);
+        } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
+            System.exit(2);
+            return;
         }
-        // QuestionLoader needs a Path; a classpath resource may be inside a jar,
-        // so copy it to a temp file first.
-        try (InputStream in = QuizServer.class.getResourceAsStream("/questions.txt")) {
-            if (in == null) throw new IOException("questions.txt not found (give a file path argument)");
-            Path tmp = Files.createTempFile("brainbrawl-questions", ".txt");
-            tmp.toFile().deleteOnExit();
-            Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);
-            return QuestionLoader.load(tmp);
-        }
+
+        QuestionSource source = buildQuestionSource(options, new Random());
+        log("Question source: " + source.describe() + ".");
+
+        QuizServer server = new QuizServer(options.port(), source, LOBBY_WAIT_MS);
+        log("Console commands: start | status | quit");
+        server.startConsoleThread();
+        server.run();                                    // the Selector loop runs on main
     }
 }

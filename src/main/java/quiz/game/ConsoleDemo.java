@@ -197,12 +197,12 @@ public class ConsoleDemo {
     /** Fallback if the demo is run from a directory where questions.txt isn't visible. */
     private static List<Question> fallbackQuestions() {
         return List.of(
-            new Question("q01", "What is the capital of France?",
-                List.of("Berlin", "London", "Paris", "Rome"), 2, 12),
-            new Question("q02", "How many sides does a hexagon have?",
-                List.of("4", "5", "6", "8"), 2, 10),
-            new Question("q03", "Which element has the chemical symbol Au?",
-                List.of("Argon", "Arsenic", "Gold", "Aluminium"), 2, 12)
+            new Question("it01", "Which transport protocol gives reliable, in-order delivery?",
+                List.of("UDP", "ICMP", "TCP", "ARP"), 2, 12),
+            new Question("it02", "How many bits are in an IPv4 address?",
+                List.of("32", "48", "64", "128"), 0, 10),
+            new Question("it13", "In Java NIO, which class lets one thread watch many channels?",
+                List.of("Buffer", "Socket", "Selector", "Thread"), 2, 12)
         );
     }
 

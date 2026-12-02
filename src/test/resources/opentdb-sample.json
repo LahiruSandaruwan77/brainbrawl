@@ -1,0 +1,29 @@
+{
+  "response_code": 0,
+  "results": [
+    {
+      "type": "multiple",
+      "difficulty": "easy",
+      "category": "Science%3A%20Computers",
+      "question": "In%20C%2B%2B%2C%20what%20is%201%2B1%3F",
+      "correct_answer": "2",
+      "incorrect_answers": ["11", "1%2B1", "0"]
+    },
+    {
+      "type": "multiple",
+      "difficulty": "medium",
+      "category": "Entertainment%3A%20Video%20Games",
+      "question": "Which%20Pok%C3%A9mon%20is%20number%2025%20in%20the%20Pok%C3%A9dex%3F",
+      "correct_answer": "Pikachu",
+      "incorrect_answers": ["Raichu", "%C3%89voli", "%E6%9D%B1%E4%BA%AC%20%F0%9F%8E%89"]
+    },
+    {
+      "type": "multiple",
+      "difficulty": "hard",
+      "category": "General%20Knowledge",
+      "question": "Pick%20A%7CB%0D%0Aor%20C%0Ad",
+      "correct_answer": "A%7CB",
+      "incorrect_answers": ["x%0D%0Ay", "p%7C%7Cq", "r%0Ds"]
+    }
+  ]
+}
